@@ -1,0 +1,89 @@
+<script lang="ts">
+  import type { Message } from '$lib/types/mesh';
+  import { getChat, getConnection } from '$lib/stores/context';
+  import ChannelList from '$lib/components/chat/ChannelList.svelte';
+  import MessageFeed from '$lib/components/chat/MessageFeed.svelte';
+  import MessageInput from '$lib/components/chat/MessageInput.svelte';
+  import ChatSearch from '$lib/components/chat/ChatSearch.svelte';
+
+  const chat = getChat();
+  const connection = getConnection();
+
+  const isConnected = $derived(connection.state === 'connected');
+  const activeChannelName = $derived(
+    chat.channels.find((c) => c.index === chat.activeChannel)?.name ?? `Channel ${chat.activeChannel}`
+  );
+
+  const displayMessages = $derived(
+    chat.searchQuery.length >= 2 ? chat.searchResults : chat.channelMessages
+  );
+
+  function handleSend(text: string) {
+    fetch('http://localhost:3000/api/messages/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, channel: chat.activeChannel }),
+    });
+  }
+
+  function handleSearch(query: string) {
+    chat.search(query);
+  }
+
+  function handleClearSearch() {
+    chat.searchQuery = '';
+    chat.searchResults = [];
+  }
+</script>
+
+<div class="chat-layout">
+  <ChannelList
+    channels={chat.channels}
+    activeChannel={chat.activeChannel}
+    onSelect={(index) => chat.setChannel(index)}
+  />
+  <div class="chat-main">
+    <div class="chat-header">
+      <span class="active-indicator text-label-sm">Active Channel: #{activeChannelName}</span>
+    </div>
+    <ChatSearch
+      bind:query={chat.searchQuery}
+      resultCount={chat.searchResults.length}
+      onSearch={handleSearch}
+      onClear={handleClearSearch}
+    />
+    <MessageFeed messages={displayMessages} />
+    <MessageInput
+      channel={chat.activeChannel}
+      channelName={activeChannelName}
+      onSend={handleSend}
+      disabled={!isConnected}
+    />
+  </div>
+</div>
+
+<style>
+  .chat-layout {
+    display: flex;
+    height: 100%;
+    background: var(--surface-container-low);
+  }
+
+  .chat-main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .chat-header {
+    display: flex;
+    align-items: center;
+    padding: var(--space-3) var(--space-4);
+    background: var(--surface-container);
+  }
+
+  .active-indicator {
+    color: var(--primary-container);
+  }
+</style>

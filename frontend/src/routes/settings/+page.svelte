@@ -1,0 +1,612 @@
+<script lang="ts">
+  import { getConnection } from '$lib/stores/context';
+  import Button from '$lib/components/shared/Button.svelte';
+
+  import { onMount } from 'svelte';
+
+  const API_BASE = 'http://localhost:3000';
+  const connection = getConnection();
+
+  let pin = $state('');
+  let selectedDeviceId = $state<string | null>(null);
+
+  // IRC settings
+  let ircEnabled = $state(true);
+  let ircPort = $state(6667);
+  let ircSaving = $state(false);
+  let ircSaved = $state(false);
+  let ircError = $state<string | null>(null);
+
+  onMount(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/irc/config`);
+      if (res.ok) {
+        const { data } = await res.json();
+        ircEnabled = data.enabled;
+        ircPort = data.port;
+      }
+    } catch {
+      // Backend not reachable
+    }
+  });
+
+  async function saveIrcConfig() {
+    ircSaving = true;
+    ircSaved = false;
+    ircError = null;
+    try {
+      const res = await fetch(`${API_BASE}/api/irc/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: ircEnabled, port: ircPort }),
+      });
+      if (res.ok) {
+        ircSaved = true;
+        setTimeout(() => ircSaved = false, 3000);
+      } else {
+        const body = await res.json().catch(() => ({}));
+        ircError = body.error ?? 'Failed to save';
+      }
+    } catch (e) {
+      ircError = `Error: ${e}`;
+    } finally {
+      ircSaving = false;
+    }
+  }
+
+  async function handleScan() {
+    selectedDeviceId = null;
+    await connection.scan();
+  }
+
+  function selectDevice(deviceId: string) {
+    selectedDeviceId = deviceId;
+  }
+
+  async function handleConnect() {
+    if (!selectedDeviceId) return;
+    await connection.connect(selectedDeviceId, pin || undefined);
+    pin = '';
+    selectedDeviceId = null;
+  }
+
+  async function handleDisconnect() {
+    await connection.disconnect();
+  }
+
+  function formatRssi(rssi: number | null): string {
+    if (rssi === null) return '--';
+    return `${rssi} dBm`;
+  }
+
+  const selectedDevice = $derived(
+    connection.devices.find(d => d.id === selectedDeviceId)
+  );
+</script>
+
+<div class="page">
+  <h1 class="text-headline-lg">SYSTEM_CONFIG</h1>
+
+  {#if connection.isConnected}
+    <!-- Connected state -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="text-label-lg">ACTIVE CONNECTION</h2>
+        <div class="status-row">
+          <span class="status-dot connected"></span>
+          <span class="text-body-sm status-label">CONNECTED</span>
+        </div>
+      </div>
+
+      <div class="connected-info">
+        <div class="info-row">
+          <span class="text-label-sm">DEVICE</span>
+          <span class="text-mono value">{connection.status.device_name ?? 'Unknown'}</span>
+        </div>
+        {#if connection.status.device_id}
+          <div class="info-row">
+            <span class="text-label-sm">ID</span>
+            <span class="text-mono value id-text">{connection.status.device_id}</span>
+          </div>
+        {/if}
+        {#if connection.status.connected_since}
+          <div class="info-row">
+            <span class="text-label-sm">UPTIME</span>
+            <span class="text-mono value">{new Date(connection.status.connected_since).toLocaleString()}</span>
+          </div>
+        {/if}
+        <div class="actions">
+          <Button variant="secondary" onclick={handleDisconnect}>DISCONNECT</Button>
+        </div>
+        <p class="hint text-body-sm">Disconnecting clears the saved device. You will need to re-pair on next startup.</p>
+      </div>
+    </section>
+
+  {:else if connection.status.state === 'reconnecting'}
+    <!-- Reconnecting state -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="text-label-lg">RECONNECTING</h2>
+        <div class="status-row">
+          <span class="status-dot reconnecting"></span>
+          <span class="text-body-sm status-label">ATTEMPT {connection.status.reconnect_attempts}</span>
+        </div>
+      </div>
+      <p class="text-body-sm hint">The backend is reconnecting to the previously paired device. This happens automatically.</p>
+      <div class="actions">
+        <Button variant="secondary" onclick={handleDisconnect}>CANCEL &amp; FORGET DEVICE</Button>
+      </div>
+    </section>
+
+  {:else if selectedDeviceId}
+    <!-- Device selected — confirm + optional PIN -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="text-label-lg">PAIR DEVICE</h2>
+      </div>
+
+      <div class="pair-form">
+        <div class="info-row">
+          <span class="text-label-sm">DEVICE</span>
+          <span class="text-mono value">{selectedDevice?.name ?? 'Unknown'}</span>
+        </div>
+        <div class="info-row">
+          <span class="text-label-sm">ID</span>
+          <span class="text-mono value id-text">{selectedDeviceId}</span>
+        </div>
+        {#if selectedDevice?.rssi != null}
+          <div class="info-row">
+            <span class="text-label-sm">SIGNAL</span>
+            <span class="text-mono value">{formatRssi(selectedDevice.rssi)}</span>
+          </div>
+        {/if}
+
+        <div class="pin-section">
+          <label class="text-label-sm" for="pin-input">PIN CODE (IF REQUIRED)</label>
+          <input
+            id="pin-input"
+            type="text"
+            class="pin-input text-mono"
+            placeholder="000000"
+            maxlength="6"
+            inputmode="numeric"
+            bind:value={pin}
+          />
+        </div>
+
+        <div class="pair-actions">
+          <Button variant="secondary" onclick={() => selectedDeviceId = null}>BACK</Button>
+          <Button variant="primary" onclick={handleConnect}>CONNECT</Button>
+        </div>
+      </div>
+    </section>
+
+  {:else}
+    <!-- No device — scan and select -->
+    <section class="card">
+      <div class="card-header">
+        <h2 class="text-label-lg">BLUETOOTH DEVICE</h2>
+        <div class="status-row">
+          <span class="status-dot"></span>
+          <span class="text-body-sm status-label">NOT CONNECTED</span>
+        </div>
+      </div>
+
+      <p class="text-body-sm hint">Scan for nearby Meshtastic devices and select one to pair with. The backend will remember the device and auto-connect on restart.</p>
+
+      <div class="actions">
+        <Button variant="primary" onclick={handleScan} disabled={connection.scanning}>
+          {connection.scanning ? 'SCANNING...' : 'SCAN FOR DEVICES'}
+        </Button>
+      </div>
+
+      {#if connection.scanning}
+        <p class="scan-status text-mono">// SCANNING FOR MESHTASTIC DEVICES (10S)...</p>
+      {/if}
+
+      {#if connection.devices.length > 0}
+        <div class="device-list">
+          <div class="device-list-header">
+            <span class="text-label-sm">DEVICE</span>
+            <span class="text-label-sm">SIGNAL</span>
+            <span></span>
+          </div>
+          {#each connection.devices as device}
+            <button class="device-row" onclick={() => selectDevice(device.id)}>
+              <div class="device-info">
+                <span class="device-name text-body-md">{device.name ?? 'Unknown Device'}</span>
+                <span class="device-id text-mono">{device.id}</span>
+              </div>
+              <span class="text-mono rssi">{formatRssi(device.rssi)}</span>
+              <span class="select-arrow text-label-sm">SELECT &gt;</span>
+            </button>
+          {/each}
+        </div>
+      {:else if !connection.scanning}
+        <p class="no-devices text-mono">// NO DEVICES FOUND</p>
+      {/if}
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2 class="text-label-lg">NOTES</h2>
+      </div>
+      <ul class="notes">
+        <li class="text-body-sm">Disconnect the Meshtastic phone app first — only one BLE client at a time.</li>
+        <li class="text-body-sm">On macOS, grant Bluetooth permission to your terminal in System Settings.</li>
+        <li class="text-body-sm">Once paired, the backend reconnects automatically on restart.</li>
+      </ul>
+    </section>
+  {/if}
+
+  <!-- IRC Gateway Settings -->
+  <section class="card">
+    <div class="card-header">
+      <h2 class="text-label-lg">IRC GATEWAY</h2>
+      <div class="status-row">
+        <span class="status-dot" class:connected={ircEnabled}></span>
+        <span class="text-body-sm status-label">{ircEnabled ? 'ENABLED' : 'DISABLED'}</span>
+      </div>
+    </div>
+
+    <p class="text-body-sm hint">
+      The IRC gateway lets you connect with any IRC client (irssi, weechat, HexChat) to chat on the mesh.
+      Meshtastic channels map to IRC channels, nodes appear as users.
+    </p>
+
+    <div class="irc-form">
+      <div class="toggle-row">
+        <label class="text-label-sm" for="irc-enabled">ENABLED</label>
+        <button
+          id="irc-enabled"
+          class="toggle-switch"
+          class:on={ircEnabled}
+          onclick={() => ircEnabled = !ircEnabled}
+          aria-label="Toggle IRC gateway"
+        >
+          <span class="toggle-knob"></span>
+        </button>
+      </div>
+
+      <div class="field-row">
+        <label class="text-label-sm" for="irc-port">PORT</label>
+        <input
+          id="irc-port"
+          type="number"
+          class="port-input text-mono"
+          min="1024"
+          max="65535"
+          bind:value={ircPort}
+          disabled={!ircEnabled}
+        />
+      </div>
+
+      <div class="irc-actions">
+        <Button variant="primary" onclick={saveIrcConfig} disabled={ircSaving}>
+          {ircSaving ? 'SAVING...' : 'SAVE'}
+        </Button>
+        {#if ircSaved}
+          <span class="save-ok text-label-sm">SAVED — RESTART BACKEND TO APPLY</span>
+        {/if}
+      </div>
+
+      {#if ircError}
+        <div class="irc-error text-body-sm">{ircError}</div>
+      {/if}
+    </div>
+
+    {#if ircEnabled}
+      <div class="irc-connect-info">
+        <span class="text-label-sm">CONNECT WITH</span>
+        <code class="text-mono connect-cmd">/connect localhost {ircPort}</code>
+      </div>
+    {/if}
+  </section>
+
+  {#if connection.error}
+    <div class="error-bar">
+      <span class="text-body-sm">{connection.error}</span>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .page {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+    max-width: 700px;
+  }
+
+  h1 { color: var(--on-surface); }
+
+  .card {
+    background: var(--surface-container-highest);
+    padding: var(--space-6);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .status-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    background: var(--error);
+  }
+
+  .status-dot.connected { background: var(--primary-container); }
+  .status-dot.reconnecting {
+    background: var(--tertiary-container);
+    animation: pulse 1.5s ease-in-out infinite;
+  }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+  }
+
+  .status-label {
+    color: var(--on-surface-variant);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+
+  .connected-info, .pair-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .info-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+  }
+
+  .info-row .text-label-sm {
+    width: 120px;
+    flex-shrink: 0;
+    color: var(--on-surface-variant);
+  }
+
+  .value {
+    color: var(--primary-container);
+    font-size: 13px;
+  }
+
+  .id-text { font-size: 11px; opacity: 0.6; }
+
+  .hint { color: var(--on-surface-variant); }
+
+  .actions { margin-top: var(--space-2); }
+
+  .pair-actions {
+    display: flex;
+    gap: var(--space-3);
+    margin-top: var(--space-2);
+  }
+
+  .pin-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+  }
+
+  .pin-input {
+    background: var(--surface-container-lowest);
+    border: 1px solid color-mix(in srgb, var(--outline-variant) 20%, transparent);
+    color: var(--on-surface);
+    font-family: var(--font-mono);
+    font-size: 18px;
+    letter-spacing: 8px;
+    padding: var(--space-3) var(--space-4);
+    width: 180px;
+    text-align: center;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+
+  .pin-input:focus {
+    border-color: var(--primary-container);
+  }
+
+  .pin-input::placeholder {
+    color: var(--on-surface-variant);
+    opacity: 0.3;
+    letter-spacing: 8px;
+  }
+
+  .scan-status {
+    color: var(--primary-container);
+    opacity: 0.7;
+    font-size: 12px;
+  }
+
+  .device-list { display: flex; flex-direction: column; }
+
+  .device-list-header {
+    display: grid;
+    grid-template-columns: 1fr 100px 100px;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    background: var(--surface-container-high);
+  }
+
+  .device-row {
+    display: grid;
+    grid-template-columns: 1fr 100px 100px;
+    gap: var(--space-3);
+    align-items: center;
+    padding: var(--space-3);
+    background: var(--surface-container);
+    border: none;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.15s;
+  }
+
+  .device-row:hover { background: var(--surface-container-high); }
+
+  .device-info { display: flex; flex-direction: column; gap: 2px; }
+  .device-name { color: var(--on-surface); }
+  .device-id { font-size: 11px; color: var(--on-surface-variant); opacity: 0.5; }
+  .rssi { color: var(--secondary); font-size: 13px; }
+  .select-arrow { color: var(--primary-fixed-dim); text-align: right; }
+
+  .no-devices {
+    color: var(--primary-container);
+    opacity: 0.4;
+    font-size: 12px;
+  }
+
+  .error-bar {
+    background: var(--error-container);
+    color: var(--on-error);
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .notes {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .notes li {
+    color: var(--on-surface-variant);
+    padding-left: var(--space-4);
+    position: relative;
+  }
+
+  .notes li::before {
+    content: '>';
+    position: absolute;
+    left: 0;
+    color: var(--outline);
+    font-family: var(--font-mono);
+  }
+
+  /* IRC section */
+  .irc-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+  }
+
+  .toggle-row .text-label-sm {
+    width: 120px;
+    color: var(--on-surface-variant);
+  }
+
+  .toggle-switch {
+    width: 44px;
+    height: 24px;
+    background: var(--surface-container-lowest);
+    border: none;
+    padding: 2px;
+    cursor: pointer;
+    position: relative;
+    transition: background 0.2s;
+  }
+
+  .toggle-switch.on {
+    background: var(--primary-container);
+  }
+
+  .toggle-knob {
+    display: block;
+    width: 20px;
+    height: 20px;
+    background: var(--on-surface-variant);
+    transition: transform 0.2s, background 0.2s;
+  }
+
+  .toggle-switch.on .toggle-knob {
+    transform: translateX(20px);
+    background: var(--on-primary-container);
+  }
+
+  .field-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+  }
+
+  .field-row .text-label-sm {
+    width: 120px;
+    color: var(--on-surface-variant);
+  }
+
+  .port-input {
+    background: var(--surface-container-lowest);
+    border: 1px solid color-mix(in srgb, var(--outline-variant) 20%, transparent);
+    color: var(--on-surface);
+    font-family: var(--font-mono);
+    font-size: 14px;
+    padding: var(--space-2) var(--space-3);
+    width: 120px;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+
+  .port-input:focus {
+    border-color: var(--primary-container);
+  }
+
+  .port-input:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .irc-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin-top: var(--space-1);
+  }
+
+  .save-ok {
+    color: var(--primary-container);
+  }
+
+  .irc-error {
+    color: var(--error);
+  }
+
+  .irc-connect-info {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin-top: var(--space-2);
+    padding: var(--space-3);
+    background: var(--surface-container);
+  }
+
+  .irc-connect-info .text-label-sm {
+    color: var(--on-surface-variant);
+  }
+
+  .connect-cmd {
+    color: var(--primary-container);
+    font-size: 13px;
+  }
+</style>

@@ -1,0 +1,72 @@
+:root {
+  /* Surface Hierarchy */
+  --surface: #10141a;
+  --surface-dim: #10141a;
+  --surface-bright: #353940;
+  --surface-container-lowest: #0a0e14;
+  --surface-container-low: #181c22;
+  --surface-container: #1c2026;
+  --surface-container-high: #262a31;
+  --surface-container-highest: #31353c;
+
+  /* Primary (Lime Green) */
+  --primary: #ebffe2;
+  --primary-container: #00ff41;
+  --primary-fixed: #72ff70;
+  --primary-fixed-dim: #00e639;
+  --on-primary: #003907;
+  --on-primary-container: #007117;
+  --inverse-primary: #006e16;
+
+  /* Secondary (Electric Blue) */
+  --secondary: #a2e7ff;
+  --secondary-container: #00d2fd;
+  --on-secondary: #003642;
+  --on-secondary-container: #005669;
+
+  /* Tertiary (Amber) */
+  --tertiary: #fff8f2;
+  --tertiary-container: #ffd792;
+  --on-tertiary: #412d00;
+  --on-tertiary-container: #7f5a00;
+
+  /* Error */
+  --error: #ffb4ab;
+  --error-container: #93000a;
+  --on-error: #690005;
+
+  /* Text / On-surface */
+  --on-surface: #dfe2eb;
+  --on-surface-variant: #b9ccb2;
+  --on-background: #dfe2eb;
+  --inverse-surface: #dfe2eb;
+  --inverse-on-surface: #2d3137;
+
+  /* Outline */
+  --outline: #84967e;
+  --outline-variant: #3b4b37;
+
+  /* Surface tint (for ambient glow) */
+  --surface-tint: #00e639;
+
+  /* Typography */
+  --font-headline: 'Space Grotesk', system-ui, sans-serif;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Menlo', monospace;
+
+  /* Spacing (8px base) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* Border radius — ALL 0px per design system */
+  --radius: 0px;
+  --radius-full: 9999px; /* only for circular gauges */
+}
