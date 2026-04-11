@@ -1,0 +1,148 @@
+mod api;
+mod ble;
+mod config;
+mod db;
+mod error;
+mod irc;
+mod models;
+mod pipeline;
+
+use sqlx::SqlitePool;
+use tokio::sync::{broadcast, mpsc, watch};
+
+use api::types::WsEvent;
+use ble::BleCommand;
+use config::Config;
+use models::DeviceStatus;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: SqlitePool,
+    pub broadcast_tx: broadcast::Sender<WsEvent>,
+    pub ble_command_tx: mpsc::Sender<BleCommand>,
+    pub ble_status_rx: watch::Receiver<DeviceStatus>,
+}
+
+#[tokio::main]
+async fn main() {
+    // Initialize tracing
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "meshboard=debug,tower_http=debug".into()),
+        )
+        .init();
+
+    let config = Config::default();
+
+    // Initialize database
+    let db = db::init_db(&config.db_path)
+        .await
+        .expect("Failed to initialize database");
+
+    // Create broadcast channel for real-time events
+    let (broadcast_tx, _) = broadcast::channel::<WsEvent>(256);
+
+    // Check for a persisted device from last connection (stored in DB settings table).
+    // If found, the BLE manager will auto-reconnect to it on startup.
+    // If not, it waits for the frontend to configure a device via the settings page.
+    let persisted_device = match db::settings::get_setting(&db, "ble_device_address").await {
+        Ok(Some(addr)) => {
+            tracing::info!("Found persisted device: {addr}");
+            Some(addr)
+        }
+        _ => {
+            tracing::info!("No persisted device — backend will wait for frontend configuration");
+            None
+        }
+    };
+
+    // Initialize BLE manager
+    let (ble_command_tx, ble_packet_rx, ble_status_rx) = match ble::BleManager::create().await {
+        Ok((manager, cmd_tx, pkt_rx, status_rx)) => {
+            tokio::spawn(manager.run(persisted_device));
+            (cmd_tx, pkt_rx, status_rx)
+        }
+        Err(e) => {
+            tracing::error!("Failed to initialize BLE manager: {e}");
+            tracing::warn!("Starting without BLE support — BLE commands will fail");
+            // Create dummy channels so the server can still start.
+            let (cmd_tx, _cmd_rx) = mpsc::channel(1);
+            let (_pkt_tx, pkt_rx) = mpsc::channel(1);
+            let (_status_tx, status_rx) = watch::channel(DeviceStatus {
+                state: models::ConnectionState::Disconnected,
+                device_id: None,
+                device_name: None,
+                connected_since: None,
+                reconnect_attempts: 0,
+            });
+            (cmd_tx, pkt_rx, status_rx)
+        }
+    };
+
+    let state = AppState {
+        db,
+        broadcast_tx,
+        ble_command_tx,
+        ble_status_rx,
+    };
+
+    // Spawn the IRC server gateway (if enabled in settings)
+    let irc_enabled = db::settings::get_setting(&state.db, "irc_enabled")
+        .await
+        .ok()
+        .flatten()
+        .map(|v| v == "true")
+        .unwrap_or(true); // enabled by default
+
+    let irc_port = db::settings::get_setting(&state.db, "irc_port")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(config.irc_port);
+
+    if irc_enabled {
+        let irc_server = irc::IrcServer::new(
+            irc_port,
+            state.db.clone(),
+            state.broadcast_tx.clone(),
+            state.ble_command_tx.clone(),
+        );
+        tokio::spawn(irc_server.run());
+    } else {
+        tracing::info!("IRC server disabled in settings");
+    }
+
+    // Spawn the data pipeline — processes BLE packets, stores in DB, broadcasts to WS.
+    tokio::spawn(pipeline::run_pipeline(
+        ble_packet_rx,
+        state.db.clone(),
+        state.broadcast_tx.clone(),
+        state.ble_status_rx.clone(),
+    ));
+
+    // Build router
+    let app = api::router(state);
+
+    // Start server
+    let addr = format!("0.0.0.0:{}", config.api_port);
+    tracing::info!("Starting Meshboard server on {}", addr);
+
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .expect("Failed to bind address");
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .expect("Server error");
+}
+
+
+async fn shutdown_signal() {
+    tokio::signal::ctrl_c()
+        .await
+        .expect("Failed to install CTRL+C handler");
+    tracing::info!("Shutdown signal received");
+}

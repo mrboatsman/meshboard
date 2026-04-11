@@ -1,0 +1,25 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Config {
+    pub db_path: String,
+    pub api_port: u16,
+    pub irc_port: u16,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            db_path: std::env::var("MESHBOARD_DB_PATH")
+                .unwrap_or_else(|_| "meshboard.db".to_string()),
+            api_port: std::env::var("MESHBOARD_PORT")
+                .ok()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(3000),
+            irc_port: std::env::var("MESHBOARD_IRC_PORT")
+                .ok()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(6667),
+        }
+    }
+}
