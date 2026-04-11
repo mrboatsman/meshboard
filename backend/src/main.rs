@@ -6,6 +6,7 @@ mod error;
 mod irc;
 mod models;
 mod pipeline;
+mod traceroute_scheduler;
 
 use sqlx::SqlitePool;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -113,6 +114,14 @@ async fn main() {
     } else {
         tracing::info!("IRC server disabled in settings");
     }
+
+    // Spawn auto-traceroute scheduler
+    let traceroute_scheduler = traceroute_scheduler::TracerouteScheduler::new(
+        state.db.clone(),
+        state.ble_command_tx.clone(),
+        state.ble_status_rx.clone(),
+    );
+    tokio::spawn(traceroute_scheduler.run());
 
     // Spawn the data pipeline — processes BLE packets, stores in DB, broadcasts to WS.
     tokio::spawn(pipeline::run_pipeline(

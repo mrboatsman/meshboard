@@ -361,16 +361,18 @@ impl BleManager {
             _fromnum_char: fromnum_char.clone(),
         });
 
-        // Run config handshake.
-        self.set_state(ConnectionState::Connecting); // Still connecting until handshake done.
-        self.run_config_handshake(&peripheral, &toradio_char, &fromradio_char)
-            .await?;
-
-        // Subscribe to FromNum notifications so we know when new packets arrive.
+        // Subscribe to FromNum notifications BEFORE the handshake. Meshtastic
+        // firmware only starts servicing GATT ops after a client has enabled
+        // notifications on FromNum — writes to ToRadio are silently dropped
+        // until then, which causes the want_config write to time out.
+        self.set_state(ConnectionState::Connecting);
         peripheral
             .subscribe(&fromnum_char)
             .await
             .map_err(|e| AppError::Ble(format!("subscribe FromNum: {e}")))?;
+
+        self.run_config_handshake(&peripheral, &toradio_char, &fromradio_char)
+            .await?;
 
         self.set_state(ConnectionState::Connected);
         self.update_status(|s| {

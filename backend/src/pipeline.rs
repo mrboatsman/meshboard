@@ -33,8 +33,16 @@ pub async fn run_pipeline(
         tracing::debug!("Connection status watcher stopped");
     });
 
+    // Load previously-persisted my_node_num so RX link observations work
+    // immediately across reconnects, before a fresh MyInfo arrives.
+    let mut my_node_num: Option<u32> = db::settings::get_setting(&db, "my_node_num")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse().ok());
+
     while let Some(from_radio) = packet_rx.recv().await {
-        if let Err(e) = handle_from_radio(&from_radio, &db, &event_tx).await {
+        if let Err(e) = handle_from_radio(&from_radio, &db, &event_tx, &mut my_node_num).await {
             tracing::error!("Pipeline error: {e:#}");
             // Continue — don't let one bad packet kill the pipeline
         }
@@ -48,6 +56,7 @@ async fn handle_from_radio(
     from_radio: &FromRadio,
     db: &SqlitePool,
     event_tx: &broadcast::Sender<WsEvent>,
+    my_node_num: &mut Option<u32>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let Some(ref variant) = from_radio.payload_variant else {
         tracing::trace!("FromRadio with no payload (id={})", from_radio.id);
@@ -56,13 +65,15 @@ async fn handle_from_radio(
 
     match variant {
         PayloadVariant::Packet(mesh_pkt) => {
-            handle_mesh_packet(mesh_pkt, db, event_tx).await?;
+            handle_mesh_packet(mesh_pkt, db, event_tx, *my_node_num).await?;
         }
         PayloadVariant::NodeInfo(info) => {
             handle_node_info_sync(info, db, event_tx).await?;
         }
         PayloadVariant::MyInfo(info) => {
             tracing::info!("MyNodeInfo: my_node_num=!{:08x}", info.my_node_num);
+            *my_node_num = Some(info.my_node_num);
+            db::settings::set_setting(db, "my_node_num", &info.my_node_num.to_string()).await?;
         }
         PayloadVariant::Channel(ch) => {
             tracing::info!("Channel config: index={}", ch.index);
@@ -92,6 +103,7 @@ async fn handle_mesh_packet(
     pkt: &protobufs::MeshPacket,
     db: &SqlitePool,
     event_tx: &broadcast::Sender<WsEvent>,
+    my_node_num: Option<u32>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing::debug!(
         "MeshPacket: id={}, from=!{:08x}, to=!{:08x}",
@@ -100,8 +112,33 @@ async fn handle_mesh_packet(
         pkt.to
     );
 
-    // Store raw packet bytes
-    store_raw_packet(pkt, db).await?;
+    // Record a link observation from pkt.from → our own node if our connected
+    // device heard this packet directly. This is the "free" RX source that works
+    // without NeighborInfo being enabled on remote nodes.
+    if let Some(me) = my_node_num {
+        if pkt.from != 0 && pkt.from != me && (pkt.rx_snr != 0.0 || pkt.rx_rssi != 0) {
+            let hops = if pkt.hop_start > 0 {
+                Some(pkt.hop_start.saturating_sub(pkt.hop_limit))
+            } else {
+                None
+            };
+            let snr = if pkt.rx_snr != 0.0 { Some(pkt.rx_snr) } else { None };
+            let rssi = if pkt.rx_rssi != 0 { Some(pkt.rx_rssi) } else { None };
+            db::links::insert_link(db, pkt.from, me, snr, rssi, hops, db::links::SOURCE_RX)
+                .await?;
+        }
+    }
+
+    // Extract portnum before storing (None if encrypted/missing payload)
+    let portnum = match &pkt.payload_variant {
+        Some(mesh_packet::PayloadVariant::Decoded(ref data)) => {
+            Some(PortNum::try_from(data.portnum).unwrap_or(PortNum::UnknownApp))
+        }
+        _ => None,
+    };
+
+    // Store raw packet bytes with portnum
+    store_raw_packet(pkt, portnum, db).await?;
 
     let Some(mesh_packet::PayloadVariant::Decoded(ref data)) = pkt.payload_variant else {
         tracing::debug!(
@@ -111,7 +148,7 @@ async fn handle_mesh_packet(
         return Ok(());
     };
 
-    let portnum = PortNum::try_from(data.portnum).unwrap_or(PortNum::UnknownApp);
+    let portnum = portnum.unwrap_or(PortNum::UnknownApp);
     let now = Utc::now();
     let rx_time = sanitize_timestamp(pkt.rx_time, now);
 
@@ -128,11 +165,14 @@ async fn handle_mesh_packet(
         PortNum::NodeinfoApp => {
             handle_nodeinfo(pkt, data, db, event_tx).await?;
         }
-        PortNum::RoutingApp => {
-            tracing::debug!("Routing packet from !{:08x}, skipping", pkt.from);
+        PortNum::NeighborinfoApp => {
+            handle_neighbor_info(pkt, data, db).await?;
         }
         PortNum::TracerouteApp => {
-            tracing::debug!("Traceroute packet from !{:08x}, skipping", pkt.from);
+            handle_traceroute(pkt, data, db, event_tx).await?;
+        }
+        PortNum::RoutingApp => {
+            tracing::debug!("Routing packet from !{:08x}, skipping", pkt.from);
         }
         other => {
             tracing::debug!("Unhandled portnum {:?} from !{:08x}", other, pkt.from);
@@ -145,24 +185,23 @@ async fn handle_mesh_packet(
 /// Store raw protobuf bytes for a MeshPacket into the raw_packets table.
 async fn store_raw_packet(
     pkt: &protobufs::MeshPacket,
+    portnum: Option<PortNum>,
     db: &SqlitePool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let proto_bytes = pkt.encode_to_vec();
     let now = Utc::now().to_rfc3339();
     let rx_time = if pkt.rx_time >= MIN_VALID_TIMESTAMP {
-        Some(
-            Utc.timestamp_opt(pkt.rx_time as i64, 0)
-                .single()
-                .map(|dt| dt.to_rfc3339()),
-        )
-        .flatten()
+        Utc.timestamp_opt(pkt.rx_time as i64, 0)
+            .single()
+            .map(|dt| dt.to_rfc3339())
     } else {
         None
     };
+    let portnum_i32 = portnum.map(|p| p as i32);
 
     sqlx::query(
-        "INSERT INTO raw_packets (packet_id, from_node, to_node, rx_time, proto_bytes, server_time, via_mqtt)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO raw_packets (packet_id, from_node, to_node, rx_time, proto_bytes, server_time, via_mqtt, portnum)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(pkt.id as i64)
     .bind(pkt.from as i64)
@@ -171,6 +210,7 @@ async fn store_raw_packet(
     .bind(&proto_bytes)
     .bind(&now)
     .bind(pkt.via_mqtt)
+    .bind(portnum_i32)
     .execute(db)
     .await?;
 
@@ -604,6 +644,86 @@ async fn handle_node_info_sync(
 
     db::nodes::upsert_node(db, &node).await?;
     let _ = event_tx.send(WsEvent::NodeUpdate(node));
+
+    Ok(())
+}
+
+/// Handle NEIGHBORINFO_APP (portnum 71).
+async fn handle_neighbor_info(
+    pkt: &protobufs::MeshPacket,
+    data: &protobufs::Data,
+    db: &SqlitePool,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let info = protobufs::NeighborInfo::decode(data.payload.as_slice())?;
+    let from_node = if info.node_id != 0 {
+        info.node_id
+    } else {
+        pkt.from
+    };
+
+    for neighbor in &info.neighbors {
+        // NeighborInfo is authoritative: the broadcaster directly heard each neighbor
+        // at hop 0. RSSI is not included in the NeighborInfo protobuf.
+        db::links::insert_link(
+            db,
+            from_node,
+            neighbor.node_id,
+            Some(neighbor.snr),
+            None,
+            Some(0),
+            db::links::SOURCE_NEIGHBORINFO,
+        )
+        .await?;
+    }
+
+    tracing::info!(
+        "NeighborInfo from !{:08x}: {} neighbors",
+        from_node,
+        info.neighbors.len()
+    );
+
+    Ok(())
+}
+
+/// Handle TRACEROUTE_APP (portnum 70).
+async fn handle_traceroute(
+    pkt: &protobufs::MeshPacket,
+    data: &protobufs::Data,
+    db: &SqlitePool,
+    event_tx: &broadcast::Sender<WsEvent>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let route_discovery = protobufs::RouteDiscovery::decode(data.payload.as_slice())?;
+
+    db::traceroutes::insert_traceroute(
+        db,
+        pkt.from,
+        pkt.to,
+        &route_discovery.route,
+        &route_discovery.snr_towards,
+        &route_discovery.route_back,
+        &route_discovery.snr_back,
+    )
+    .await?;
+
+    tracing::info!(
+        "Traceroute from !{:08x} to !{:08x}: route={:?}",
+        pkt.from,
+        pkt.to,
+        route_discovery.route
+    );
+
+    // Broadcast to WebSocket clients for live graph updates
+    let traceroute = db::traceroutes::Traceroute {
+        id: 0,
+        from_node: pkt.from,
+        to_node: pkt.to,
+        route: route_discovery.route,
+        snr_towards: route_discovery.snr_towards,
+        route_back: route_discovery.route_back,
+        snr_back: route_discovery.snr_back,
+        server_time: chrono::Utc::now().to_rfc3339(),
+    };
+    let _ = event_tx.send(WsEvent::NewTraceroute(traceroute));
 
     Ok(())
 }

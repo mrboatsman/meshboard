@@ -62,6 +62,61 @@ pub async fn get_telemetry(
     Ok(rows.into_iter().map(|r| r.into()).collect())
 }
 
+/// Time-bucketed count of telemetry readings by kind.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MetricBucket {
+    pub bucket: String,
+    pub kind: String,
+    pub count: i64,
+}
+
+/// Get telemetry metric distribution bucketed by time interval.
+pub async fn get_metric_distribution(
+    pool: &SqlitePool,
+    bucket_minutes: i64,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> AppResult<Vec<MetricBucket>> {
+    let from_str = from.unwrap_or("1970-01-01T00:00:00Z");
+    let to_str = to.unwrap_or("9999-12-31T23:59:59Z");
+
+    let rows = sqlx::query_as::<_, MetricBucketRow>(
+        "SELECT
+           strftime('%Y-%m-%dT%H:', server_time) ||
+             printf('%02d', (CAST(strftime('%M', server_time) AS INTEGER) / ?1 * ?1)) ||
+             ':00Z' AS bucket,
+           kind,
+           COUNT(*) AS count
+         FROM telemetry
+         WHERE server_time >= ?2 AND server_time <= ?3
+         GROUP BY bucket, kind
+         ORDER BY bucket, kind",
+    )
+    .bind(bucket_minutes)
+    .bind(from_str)
+    .bind(to_str)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            r.bucket.map(|b| MetricBucket {
+                bucket: b,
+                kind: r.kind,
+                count: r.count,
+            })
+        })
+        .collect())
+}
+
+#[derive(sqlx::FromRow)]
+struct MetricBucketRow {
+    bucket: Option<String>,
+    kind: String,
+    count: i64,
+}
+
 #[derive(sqlx::FromRow)]
 struct TelemetryRow {
     id: i64,

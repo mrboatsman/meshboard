@@ -49,6 +49,7 @@ pub async fn get_messages(
     search: Option<&str>,
     before: Option<DateTime<Utc>>,
     limit: i64,
+    from_node: Option<u32>,
 ) -> AppResult<Vec<Message>> {
     // Build query dynamically based on whether we have a search term
     let rows = if let Some(search_term) = search {
@@ -63,6 +64,7 @@ pub async fn get_messages(
              JOIN messages_fts fts ON fts.rowid = m.id
              WHERE messages_fts MATCH ?
                AND (? IS NULL OR m.channel = ?)
+               AND (? IS NULL OR m.from_node = ?)
                AND m.rx_time < ?
              ORDER BY m.rx_time DESC
              LIMIT ?"
@@ -70,6 +72,8 @@ pub async fn get_messages(
         .bind(search_term)
         .bind(channel.map(|c| c as i64))
         .bind(channel.map(|c| c as i64))
+        .bind(from_node.map(|n| n as i64))
+        .bind(from_node.map(|n| n as i64))
         .bind(&before_str)
         .bind(limit)
         .fetch_all(pool)
@@ -84,12 +88,15 @@ pub async fn get_messages(
                     channel, text, rx_time, server_time, snr, rssi, hop_limit, hop_start
              FROM messages
              WHERE (? IS NULL OR channel = ?)
+               AND (? IS NULL OR from_node = ?)
                AND rx_time < ?
              ORDER BY rx_time DESC
              LIMIT ?"
         )
         .bind(channel.map(|c| c as i64))
         .bind(channel.map(|c| c as i64))
+        .bind(from_node.map(|n| n as i64))
+        .bind(from_node.map(|n| n as i64))
         .bind(&before_str)
         .bind(limit)
         .fetch_all(pool)

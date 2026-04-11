@@ -1,17 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::db::traceroutes::Traceroute;
 use crate::models::{DeviceStatus, Message, Node, TelemetryPoint};
 
 /// WebSocket event envelope -- shared contract with the Svelte frontend.
-///
-/// Produces JSON like:
-/// ```json
-/// {"type": "new_message", "data": {"id": 1, "text": "hello", ...}}
-/// {"type": "telemetry", "data": {"node_num": 1234, "kind": "temperature", ...}}
-/// {"type": "node_update", "data": {"node_num": 1234, "long_name": "Anders Node", ...}}
-/// {"type": "connection_status", "data": {"state": "connected", ...}}
-/// ```
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "data")]
 #[serde(rename_all = "snake_case")]
@@ -20,6 +13,7 @@ pub enum WsEvent {
     Telemetry(TelemetryPoint),
     NodeUpdate(Node),
     ConnectionStatus(DeviceStatus),
+    NewTraceroute(Traceroute),
 }
 
 // -- REST request/response types --
@@ -30,6 +24,7 @@ pub struct MessagesQuery {
     pub search: Option<String>,
     pub before: Option<DateTime<Utc>>,
     pub limit: Option<i64>,
+    pub from_node: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,6 +58,29 @@ pub struct ActivityQuery {
 pub struct IrcConfig {
     pub enabled: bool,
     pub port: u16,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PacketDistributionQuery {
+    /// Bucket size in minutes (default 60 = hourly)
+    pub bucket: Option<i64>,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TraceroutesQuery {
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoTracerouteConfig {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TracerouteRequest {
+    pub node_num: u32,
 }
 
 #[derive(Debug, Deserialize)]

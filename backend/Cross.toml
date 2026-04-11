@@ -1,0 +1,31 @@
+# Cross-compile config for Raspberry Pi Zero W (ARMv6 hard-float).
+#
+# `cross` runs `cargo build` inside a Docker image carrying the target toolchain.
+# The stable :0.2.5 image uses an ancient glibc that can't link against modern
+# Raspbian libdbus/libsystemd, so we pin the :main tag (Ubuntu 20.04 focal base).
+#
+# btleplug → libdbus-sys links against dbus (transitive: libsystemd), so we
+# install the armhf dev packages into the image. Ubuntu's main archive doesn't
+# serve armhf — those packages live on ports.ubuntu.com.
+
+[target.arm-unknown-linux-gnueabihf]
+image = "ghcr.io/cross-rs/arm-unknown-linux-gnueabihf:main"
+pre-build = [
+    "set -eux",
+    "dpkg --add-architecture armhf",
+    # The :main image ships an apt preference that pins all *:armhf packages to
+    # priority -1 (block install). Remove it so we can install armhf dev libs.
+    "rm -f /etc/apt/preferences.d/all-packages",
+    ". /etc/os-release; C=$VERSION_CODENAME; { echo \"deb [arch=amd64] http://archive.ubuntu.com/ubuntu $C main universe\"; echo \"deb [arch=amd64] http://archive.ubuntu.com/ubuntu $C-updates main universe\"; echo \"deb [arch=amd64] http://security.ubuntu.com/ubuntu $C-security main universe\"; echo \"deb [arch=armhf] http://ports.ubuntu.com/ubuntu-ports $C main universe\"; echo \"deb [arch=armhf] http://ports.ubuntu.com/ubuntu-ports $C-updates main universe\"; echo \"deb [arch=armhf] http://ports.ubuntu.com/ubuntu-ports $C-security main universe\"; } > /etc/apt/sources.list; rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources",
+    "apt-get update",
+    "apt-get install --assume-yes libdbus-1-dev:armhf libsystemd0:armhf libsystemd-dev:armhf pkg-config",
+]
+
+[target.arm-unknown-linux-gnueabihf.env]
+passthrough = [
+    "PKG_CONFIG_ALLOW_CROSS",
+    "PKG_CONFIG_PATH_arm_unknown_linux_gnueabihf",
+    "PKG_CONFIG_LIBDIR_arm_unknown_linux_gnueabihf",
+    "PKG_CONFIG_SYSROOT_DIR_arm_unknown_linux_gnueabihf",
+    "CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS",
+]

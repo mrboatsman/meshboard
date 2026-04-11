@@ -3,7 +3,7 @@ use axum::Json;
 use prost::Message as ProstMessage;
 use serde::Serialize;
 
-use crate::api::types::{ActivityQuery, ApiResponse, ConnectRequest, IrcConfig, MessagesQuery, SendMessageRequest, TelemetryQuery};
+use crate::api::types::{ActivityQuery, ApiResponse, AutoTracerouteConfig, ConnectRequest, IrcConfig, MessagesQuery, PacketDistributionQuery, SendMessageRequest, TelemetryQuery, TracerouteRequest, TraceroutesQuery};
 use crate::ble::BleCommand;
 use crate::error::{AppError, AppResult};
 use crate::models::{ChannelInfo, ConnectionState, DeviceStatus, Message, Node, TelemetryPoint};
@@ -22,6 +22,7 @@ pub async fn get_messages(
         params.search.as_deref(),
         params.before,
         limit,
+        params.from_node,
     )
     .await?;
 
@@ -68,6 +69,24 @@ pub async fn get_telemetry(
     .await?;
 
     Ok(Json(ApiResponse { data: telemetry }))
+}
+
+/// GET /api/telemetry/distribution — metric type distribution over time.
+pub async fn get_metric_distribution(
+    State(state): State<AppState>,
+    Query(params): Query<PacketDistributionQuery>,
+) -> AppResult<Json<ApiResponse<Vec<crate::db::telemetry::MetricBucket>>>> {
+    let bucket_minutes = params.bucket.unwrap_or(60).max(1);
+    let from_str = params.from.map(|dt| dt.to_rfc3339());
+    let to_str = params.to.map(|dt| dt.to_rfc3339());
+    let data = crate::db::telemetry::get_metric_distribution(
+        &state.db,
+        bucket_minutes,
+        from_str.as_deref(),
+        to_str.as_deref(),
+    )
+    .await?;
+    Ok(Json(ApiResponse { data }))
 }
 
 // -- BLE endpoints --
@@ -215,6 +234,60 @@ pub async fn send_message(
     Ok(Json(ApiResponse { data: "queued" }))
 }
 
+/// GET /api/links — get the link quality matrix for D3 heatmap visualization.
+pub async fn get_links(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<Vec<crate::db::links::LinkEntry>>>> {
+    let links = crate::db::links::get_link_matrix(&state.db).await?;
+    Ok(Json(ApiResponse { data: links }))
+}
+
+/// GET /api/my-node — returns the node_num of the currently connected device
+/// (learned from the Meshtastic MyInfo packet and persisted in settings).
+/// Null if we've never seen a MyInfo yet.
+#[derive(Serialize)]
+pub struct MyNode {
+    pub node_num: Option<u32>,
+}
+
+pub async fn get_my_node(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<MyNode>>> {
+    let node_num = crate::db::settings::get_setting(&state.db, "my_node_num")
+        .await?
+        .and_then(|s| s.parse::<u32>().ok());
+    Ok(Json(ApiResponse { data: MyNode { node_num } }))
+}
+
+/// GET /api/nodes/{node_num}/links — raw link observations involving this node.
+pub async fn get_node_links(
+    State(state): State<AppState>,
+    Path(node_num): Path<u32>,
+) -> AppResult<Json<ApiResponse<Vec<crate::db::links::LinkEntry>>>> {
+    let links = crate::db::links::get_links_for_node(&state.db, node_num, 500).await?;
+    Ok(Json(ApiResponse { data: links }))
+}
+
+/// GET /api/nodes/{node_num}/traceroutes — traceroutes where this node appears
+/// as endpoint or along a forward/return route.
+pub async fn get_node_traceroutes(
+    State(state): State<AppState>,
+    Path(node_num): Path<u32>,
+) -> AppResult<Json<ApiResponse<Vec<crate::db::traceroutes::Traceroute>>>> {
+    let rows = crate::db::traceroutes::get_traceroutes_for_node(&state.db, node_num, 100).await?;
+    Ok(Json(ApiResponse { data: rows }))
+}
+
+/// GET /api/traceroutes — get recent traceroutes for D3 network graph visualization.
+pub async fn get_traceroutes(
+    State(state): State<AppState>,
+    Query(params): Query<TraceroutesQuery>,
+) -> AppResult<Json<ApiResponse<Vec<crate::db::traceroutes::Traceroute>>>> {
+    let limit = params.limit.unwrap_or(100).min(500);
+    let traceroutes = crate::db::traceroutes::get_traceroutes(&state.db, limit).await?;
+    Ok(Json(ApiResponse { data: traceroutes }))
+}
+
 /// GET /api/nodes/calendar — get daily unique node counts for the calendar heatmap.
 pub async fn get_node_calendar(
     State(state): State<AppState>,
@@ -266,4 +339,116 @@ pub async fn set_irc_config(
     crate::db::settings::set_setting(&state.db, "irc_port", &config.port.to_string()).await?;
 
     Ok(Json(ApiResponse { data: config }))
+}
+
+/// GET /api/packets/distribution — packet type distribution over time (for stacked area chart).
+pub async fn get_packet_distribution(
+    State(state): State<AppState>,
+    Query(params): Query<PacketDistributionQuery>,
+) -> AppResult<Json<ApiResponse<Vec<crate::db::packets::PacketBucket>>>> {
+    let bucket_minutes = params.bucket.unwrap_or(60).max(1);
+    let from_str = params.from.map(|dt| dt.to_rfc3339());
+    let to_str = params.to.map(|dt| dt.to_rfc3339());
+    let data = crate::db::packets::get_packet_distribution(
+        &state.db,
+        bucket_minutes,
+        from_str.as_deref(),
+        to_str.as_deref(),
+    )
+    .await?;
+    Ok(Json(ApiResponse { data }))
+}
+
+/// GET /api/packets/totals — total packet counts by type.
+pub async fn get_packet_totals(
+    State(state): State<AppState>,
+    Query(params): Query<PacketDistributionQuery>,
+) -> AppResult<Json<ApiResponse<Vec<crate::db::packets::PacketTotal>>>> {
+    let from_str = params.from.map(|dt| dt.to_rfc3339());
+    let to_str = params.to.map(|dt| dt.to_rfc3339());
+    let data = crate::db::packets::get_packet_totals(
+        &state.db,
+        from_str.as_deref(),
+        to_str.as_deref(),
+    )
+    .await?;
+    Ok(Json(ApiResponse { data }))
+}
+
+/// GET /api/traceroutes/config — get auto-traceroute configuration.
+pub async fn get_traceroute_config(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<AutoTracerouteConfig>>> {
+    let enabled = crate::db::settings::get_setting(&state.db, "auto_traceroute_enabled")
+        .await?
+        .map(|v| v == "true")
+        .unwrap_or(true);
+    Ok(Json(ApiResponse {
+        data: AutoTracerouteConfig { enabled },
+    }))
+}
+
+/// POST /api/traceroutes/config — update auto-traceroute configuration.
+pub async fn set_traceroute_config(
+    State(state): State<AppState>,
+    Json(config): Json<AutoTracerouteConfig>,
+) -> AppResult<Json<ApiResponse<AutoTracerouteConfig>>> {
+    crate::db::settings::set_setting(
+        &state.db,
+        "auto_traceroute_enabled",
+        if config.enabled { "true" } else { "false" },
+    )
+    .await?;
+    Ok(Json(ApiResponse { data: config }))
+}
+
+/// POST /api/traceroutes/trigger — manually send a traceroute to a specific node.
+pub async fn trigger_traceroute(
+    State(state): State<AppState>,
+    Json(req): Json<TracerouteRequest>,
+) -> AppResult<Json<ApiResponse<&'static str>>> {
+    let status = state.ble_status_rx.borrow().clone();
+    if !matches!(status.state, ConnectionState::Connected) {
+        return Err(AppError::NotConnected);
+    }
+
+    use meshtastic::protobufs::{mesh_packet, Data, MeshPacket, PortNum, RouteDiscovery, ToRadio, to_radio};
+
+    let route_discovery = RouteDiscovery {
+        route: vec![],
+        snr_towards: vec![],
+        route_back: vec![],
+        snr_back: vec![],
+    };
+
+    let data = Data {
+        portnum: PortNum::TracerouteApp.into(),
+        payload: route_discovery.encode_to_vec(),
+        want_response: true,
+        dest: req.node_num,
+        ..Default::default()
+    };
+
+    let mesh_packet = MeshPacket {
+        to: req.node_num,
+        id: rand::random(),
+        want_ack: true,
+        payload_variant: Some(mesh_packet::PayloadVariant::Decoded(data)),
+        ..Default::default()
+    };
+
+    let to_radio = ToRadio {
+        payload_variant: Some(to_radio::PayloadVariant::Packet(mesh_packet)),
+    };
+
+    let encoded = to_radio.encode_to_vec();
+
+    state
+        .ble_command_tx
+        .send(BleCommand::SendPacket(encoded))
+        .await
+        .map_err(|_| AppError::Ble("BLE manager not running".into()))?;
+
+    tracing::info!("Manual traceroute triggered to !{:08x}", req.node_num);
+    Ok(Json(ApiResponse { data: "traceroute sent" }))
 }

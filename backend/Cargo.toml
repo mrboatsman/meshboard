@@ -9,7 +9,7 @@ tokio-util = "0.7"
 axum = { version = "0.8", features = ["ws"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "trace"] }
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "chrono"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "chrono", "migrate"] }
 meshtastic = { version = "0.1", default-features = false }
 btleplug = { version = "0.11", features = ["serde"] }
 prost = "0.14"
@@ -23,3 +23,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
+mime_guess = "2"
+rust-embed = { version = "8", optional = true }
+
+[features]
+# When enabled, the built SvelteKit app (frontend/build) is embedded into the
+# binary and served under /. Enable for production/release builds; leave off
+# during development so the frontend dev server handles UI hot reload.
+frontend = ["dep:rust-embed"]
