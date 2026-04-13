@@ -18,7 +18,8 @@
 
 <aside class="sidebar">
   <div class="logo">
-    <span class="logo-title">COMMAND</span>
+    <span class="logo-title logo-title-full">COMMAND</span>
+    <span class="logo-title logo-title-short">CMD</span>
     <span class="logo-subtitle">MESH·NET</span>
   </div>
 
@@ -69,6 +70,10 @@
     font-weight: 700;
     letter-spacing: 3px;
     color: var(--primary-container);
+  }
+
+  .logo-title-short {
+    display: none;
   }
 
   .logo-subtitle {
@@ -151,5 +156,54 @@
     font-weight: 500;
     letter-spacing: 0.5px;
     color: var(--on-surface-variant);
+  }
+
+  /* Collapsed mode on phones — icons only, labels hidden. */
+  @media (max-width: 768px) {
+    .sidebar {
+      width: 56px;
+      min-width: 56px;
+    }
+
+    .logo {
+      padding: var(--space-4) 0;
+      align-items: center;
+    }
+
+    .logo-title {
+      font-size: 14px;
+      letter-spacing: 1px;
+    }
+
+    .logo-title-full {
+      display: none;
+    }
+
+    .logo-title-short {
+      display: inline;
+    }
+
+    .logo-subtitle {
+      display: none;
+    }
+
+    .nav-item {
+      padding: var(--space-3) 0;
+      justify-content: center;
+      gap: 0;
+    }
+
+    .nav-label {
+      display: none;
+    }
+
+    .operator {
+      padding: var(--space-4) 0;
+      justify-content: center;
+    }
+
+    .operator-label {
+      display: none;
+    }
   }
 </style>

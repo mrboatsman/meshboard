@@ -84,4 +84,21 @@
     padding-left: var(--space-3);
     transition: opacity 0.15s;
   }
+
+  @media (max-width: 768px) {
+    .message-row {
+      flex-wrap: wrap;
+      padding: var(--space-1) var(--space-2);
+      font-size: 12px;
+    }
+
+    .text {
+      flex-basis: 100%;
+      padding-left: var(--space-4);
+    }
+
+    .signal {
+      display: none;
+    }
+  }
 </style>

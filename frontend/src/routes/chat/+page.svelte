@@ -76,6 +76,12 @@
     min-width: 0;
   }
 
+  @media (max-width: 768px) {
+    .chat-layout {
+      flex-direction: column;
+    }
+  }
+
   .chat-header {
     display: flex;
     align-items: center;

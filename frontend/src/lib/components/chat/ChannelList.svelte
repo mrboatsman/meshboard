@@ -93,4 +93,41 @@
     padding: 1px var(--space-2);
     flex-shrink: 0;
   }
+
+  /* Phone: collapse to a horizontal tab strip across the top. */
+  @media (max-width: 768px) {
+    .channel-list {
+      width: 100%;
+      max-height: none;
+      flex-direction: row;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+    }
+
+    .channel-list::-webkit-scrollbar {
+      display: none;
+    }
+
+    .header {
+      display: none;
+    }
+
+    .channels {
+      flex-direction: row;
+    }
+
+    .channel {
+      border-left: none;
+      border-bottom: 2px solid transparent;
+      padding: var(--space-2) var(--space-3);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .channel.active {
+      border-left-color: transparent;
+      border-bottom-color: var(--primary-container);
+    }
+  }
 </style>
