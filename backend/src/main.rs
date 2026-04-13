@@ -5,6 +5,7 @@ mod db;
 mod error;
 mod irc;
 mod models;
+mod outgoing;
 mod pipeline;
 mod tcp_proxy;
 mod traceroute_scheduler;

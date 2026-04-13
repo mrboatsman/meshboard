@@ -8,8 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use meshtastic::protobufs::{mesh_packet, Data, MeshPacket, PortNum, ToRadio, to_radio};
-use prost::Message as ProstMessage;
 use sqlx::SqlitePool;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -320,16 +318,38 @@ async fn handle_client(
                     }
                     "PRIVMSG" => {
                         let (target, text) = split_first_param(&params);
-                        let text = text.trim_start_matches(':');
+                        let text = text.trim_start_matches(':').to_string();
                         if target.starts_with('#') {
                             // Channel message -> mesh broadcast
                             if let Some(ch_idx) = channel_index(&target) {
-                                send_to_mesh_channel(&state.ble_command_tx, text, ch_idx).await;
+                                if let Err(e) = crate::outgoing::send_text_message(
+                                    &state.db,
+                                    &state.ble_command_tx,
+                                    &state.broadcast_tx,
+                                    text,
+                                    ch_idx,
+                                    0xFFFFFFFF,
+                                )
+                                .await
+                                {
+                                    tracing::error!("IRC: failed to send channel message: {}", e);
+                                }
                             }
                         } else {
                             // DM to a nick -> mesh DM
                             if let Some(&dest_node) = nick_to_node.get(&target) {
-                                send_to_mesh_dm(&state.ble_command_tx, text, dest_node).await;
+                                if let Err(e) = crate::outgoing::send_text_message(
+                                    &state.db,
+                                    &state.ble_command_tx,
+                                    &state.broadcast_tx,
+                                    text,
+                                    0,
+                                    dest_node,
+                                )
+                                .await
+                                {
+                                    tracing::error!("IRC: failed to send DM: {}", e);
+                                }
                             } else {
                                 writer.write_all(server_numeric("401", &my_nick, &format!("{} :No such nick", target)).as_bytes()).await?;
                             }
@@ -670,64 +690,3 @@ async fn ident_from_node_num(db: &SqlitePool, node_num: u32) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Mesh send helpers
-// ---------------------------------------------------------------------------
-
-async fn send_to_mesh_channel(
-    ble_tx: &mpsc::Sender<BleCommand>,
-    text: &str,
-    channel_index: u32,
-) {
-    let data = Data {
-        portnum: PortNum::TextMessageApp.into(),
-        payload: text.as_bytes().to_vec(),
-        ..Default::default()
-    };
-
-    let mesh_packet = MeshPacket {
-        to: 0xFFFFFFFF, // broadcast
-        channel: channel_index,
-        id: rand::random(),
-        payload_variant: Some(mesh_packet::PayloadVariant::Decoded(data)),
-        ..Default::default()
-    };
-
-    let to_radio = ToRadio {
-        payload_variant: Some(to_radio::PayloadVariant::Packet(mesh_packet)),
-    };
-
-    let encoded = to_radio.encode_to_vec();
-    if let Err(e) = ble_tx.send(BleCommand::SendPacket(encoded)).await {
-        tracing::error!("Failed to send mesh channel message: {}", e);
-    }
-}
-
-async fn send_to_mesh_dm(
-    ble_tx: &mpsc::Sender<BleCommand>,
-    text: &str,
-    to_node: u32,
-) {
-    let data = Data {
-        portnum: PortNum::TextMessageApp.into(),
-        payload: text.as_bytes().to_vec(),
-        ..Default::default()
-    };
-
-    let mesh_packet = MeshPacket {
-        to: to_node,
-        channel: 0,
-        id: rand::random(),
-        payload_variant: Some(mesh_packet::PayloadVariant::Decoded(data)),
-        ..Default::default()
-    };
-
-    let to_radio = ToRadio {
-        payload_variant: Some(to_radio::PayloadVariant::Packet(mesh_packet)),
-    };
-
-    let encoded = to_radio.encode_to_vec();
-    if let Err(e) = ble_tx.send(BleCommand::SendPacket(encoded)).await {
-        tracing::error!("Failed to send mesh DM: {}", e);
-    }
-}

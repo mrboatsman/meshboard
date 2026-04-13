@@ -202,34 +202,15 @@ pub async fn send_message(
     let to = req.to_node.unwrap_or(0xFFFFFFFF);
     let channel = req.channel.unwrap_or(0);
 
-    // Build the MeshPacket with a TEXT_MESSAGE_APP data payload.
-    use meshtastic::protobufs::{mesh_packet, Data, MeshPacket, ToRadio, to_radio};
-
-    let data = Data {
-        portnum: meshtastic::protobufs::PortNum::TextMessageApp.into(),
-        payload: req.text.into_bytes(),
-        ..Default::default()
-    };
-
-    let mesh_packet = MeshPacket {
-        to,
+    crate::outgoing::send_text_message(
+        &state.db,
+        &state.ble_command_tx,
+        &state.broadcast_tx,
+        req.text,
         channel,
-        id: rand::random(),
-        payload_variant: Some(mesh_packet::PayloadVariant::Decoded(data)),
-        ..Default::default()
-    };
-
-    let to_radio = ToRadio {
-        payload_variant: Some(to_radio::PayloadVariant::Packet(mesh_packet)),
-    };
-
-    let encoded = to_radio.encode_to_vec();
-
-    state
-        .ble_command_tx
-        .send(BleCommand::SendPacket(encoded))
-        .await
-        .map_err(|_| AppError::Ble("BLE manager not running".into()))?;
+        to,
+    )
+    .await?;
 
     Ok(Json(ApiResponse { data: "queued" }))
 }
