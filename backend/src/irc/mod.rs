@@ -196,6 +196,52 @@ fn is_node_online(node: &Node) -> bool {
         .unwrap_or(false)
 }
 
+/// Read the nicklist cleanup settings from the DB.
+async fn load_nicklist_config(db: &SqlitePool) -> (bool, i64) {
+    let enabled = db::settings::get_setting(db, "nicklist_cleanup_enabled")
+        .await
+        .ok()
+        .flatten()
+        .map(|v| v == "true")
+        .unwrap_or(true);
+    let ttl_days = db::settings::get_setting(db, "nicklist_ttl_days")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(14);
+    (enabled, ttl_days)
+}
+
+/// Compute the set of nicks that should currently be visible in `channel`.
+/// When cleanup is enabled, this is the set of nodes that have sent a text
+/// message on the channel within `ttl_days`. When disabled, it falls back to
+/// "all nodes heard recently" (device-level activity).
+async fn active_nicks_for_channel(
+    db: &SqlitePool,
+    channel: u32,
+    node_to_nick: &HashMap<u32, String>,
+) -> HashSet<String> {
+    let (enabled, ttl_days) = load_nicklist_config(db).await;
+    if enabled {
+        let since = Utc::now() - chrono::Duration::days(ttl_days.max(0));
+        let writers = db::messages::recent_writers_for_channel(db, channel, since)
+            .await
+            .unwrap_or_default();
+        writers
+            .into_iter()
+            .filter_map(|n| node_to_nick.get(&n).cloned())
+            .collect()
+    } else {
+        let nodes = db::nodes::get_nodes(db).await.unwrap_or_default();
+        nodes
+            .iter()
+            .filter(|n| is_node_online(n))
+            .filter_map(|n| node_to_nick.get(&n.node_num).cloned())
+            .collect()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // IRC message formatting
 // ---------------------------------------------------------------------------
@@ -304,8 +350,10 @@ async fn handle_client(
         }
         v
     };
+    let mut known_nicks: HashMap<String, HashSet<String>> = HashMap::new();
     for chan in &auto_join {
-        send_join(&mut writer, &my_nick, &user, chan, &state.db, &node_to_nick).await?;
+        let set = send_join(&mut writer, &my_nick, &user, chan, &state.db, &node_to_nick).await?;
+        known_nicks.insert(chan.clone(), set);
     }
 
     // Track which channels this client has joined
@@ -349,7 +397,8 @@ async fn handle_client(
                     "JOIN" => {
                         let chan = params.split(',').next().unwrap_or("").split(' ').next().unwrap_or("").trim().to_string();
                         if !chan.is_empty() && chan.starts_with('#') && !joined_channels.contains(&chan) {
-                            send_join(&mut writer, &my_nick, &user, &chan, &state.db, &node_to_nick).await?;
+                            let set = send_join(&mut writer, &my_nick, &user, &chan, &state.db, &node_to_nick).await?;
+                            known_nicks.insert(chan.clone(), set);
                             joined_channels.push(chan);
                         }
                     }
@@ -357,8 +406,15 @@ async fn handle_client(
                         let chan = params.split(' ').next().unwrap_or("").trim().to_string();
                         if let Some(idx) = joined_channels.iter().position(|c| c == &chan) {
                             joined_channels.remove(idx);
+                            known_nicks.remove(&chan);
                             writer.write_all(format!(":{}!{}@mesh PART {}\r\n", my_nick, user, chan).as_bytes()).await?;
                         }
+                    }
+                    "CLEAN" => {
+                        // User-invoked nicklist cleanup. Broadcast so every
+                        // connected IRC session (including this one) prunes.
+                        let _ = state.broadcast_tx.send(WsEvent::NicklistCleanup);
+                        writer.write_all(format!(":{} NOTICE {} :Nicklist cleanup triggered\r\n", SERVER_NAME, my_nick).as_bytes()).await?;
                     }
                     "PRIVMSG" => {
                         let (target, text) = split_first_param(&params);
@@ -404,7 +460,8 @@ async fn handle_client(
                     "NAMES" => {
                         let chan = params.split(' ').next().unwrap_or("").trim();
                         if !chan.is_empty() {
-                            send_names(&mut writer, &my_nick, chan, &state.db, &node_to_nick).await?;
+                            let set = send_names(&mut writer, &my_nick, chan, &state.db, &node_to_nick).await?;
+                            known_nicks.insert(chan.to_string(), set);
                         }
                     }
                     "WHO" => {
@@ -473,10 +530,44 @@ async fn handle_client(
                             .cloned()
                             .unwrap_or_else(|| format!("node_{:08x}", msg.from_node));
                         let sender_ident = ident_from_node_num(&state.db, msg.from_node).await;
+
+                        // If the writer isn't currently in this channel's
+                        // visible nicklist, emit a JOIN first so the client
+                        // adds them before the PRIVMSG appears.
+                        let set = known_nicks.entry(chan.clone()).or_default();
+                        if !set.contains(&sender_nick) {
+                            writer.write_all(format!(
+                                ":{}!{}@mesh JOIN {}\r\n",
+                                sender_nick, sender_ident, chan
+                            ).as_bytes()).await?;
+                            set.insert(sender_nick.clone());
+                        }
+
                         writer.write_all(format!(
                             ":{}!{}@mesh PRIVMSG {} :{}\r\n",
                             sender_nick, sender_ident, chan, msg.text
                         ).as_bytes()).await?;
+                    }
+                    Ok(WsEvent::NicklistCleanup) => {
+                        for chan in joined_channels.clone() {
+                            let desired = match channel_index(&state.db, &chan).await {
+                                Some(idx) => active_nicks_for_channel(&state.db, idx, &node_to_nick).await,
+                                None => continue,
+                            };
+                            let known = known_nicks.entry(chan.clone()).or_default();
+                            let stale: Vec<String> = known.difference(&desired).cloned().collect();
+                            for nk in stale {
+                                let ident = match nick_to_node.get(&nk) {
+                                    Some(&nn) => ident_from_node_num(&state.db, nn).await,
+                                    None => nk.clone(),
+                                };
+                                writer.write_all(format!(
+                                    ":{}!{}@mesh PART {} :nicklist cleanup\r\n",
+                                    nk, ident, chan
+                                ).as_bytes()).await?;
+                                known.remove(&nk);
+                            }
+                        }
                     }
                     Ok(WsEvent::NodeUpdate(node)) => {
                         let new_nick = nick_for_node(&node);
@@ -496,16 +587,10 @@ async fn handle_client(
                         nick_to_node.insert(candidate.clone(), node.node_num);
                         node_to_nick.insert(node.node_num, candidate.clone());
 
-                        // If this is a newly seen node (no old nick), send a JOIN to #longfast
-                        if old_nick.is_none() && is_node_online(&node) {
-                            let ident = ident_for_node(&node);
-                            for ch in &joined_channels {
-                                writer.write_all(format!(
-                                    ":{}!{}@mesh JOIN {}\r\n",
-                                    candidate, ident, ch
-                                ).as_bytes()).await?;
-                            }
-                        }
+                        // Nodes are no longer auto-joined into every channel
+                        // on NodeUpdate. They appear in a channel's nicklist
+                        // only when they actually write there (see the JOIN
+                        // emitted from the NewMessage handler).
                     }
                     Ok(_) => {
                         // Telemetry, connection status — ignore for IRC.
@@ -560,7 +645,7 @@ async fn send_join(
     channel: &str,
     db: &SqlitePool,
     node_to_nick: &HashMap<u32, String>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<HashSet<String>, Box<dyn std::error::Error + Send + Sync>> {
     // JOIN confirmation
     writer
         .write_all(format!(":{}!{}@mesh JOIN {}\r\n", nick, user, channel).as_bytes())
@@ -578,10 +663,8 @@ async fn send_join(
         )
         .await?;
 
-    // Send NAMES
-    send_names(writer, nick, channel, db, node_to_nick).await?;
-
-    Ok(())
+    // Send NAMES and return the set that was sent so the caller can track it.
+    send_names(writer, nick, channel, db, node_to_nick).await
 }
 
 async fn send_names(
@@ -590,18 +673,24 @@ async fn send_names(
     channel: &str,
     db: &SqlitePool,
     node_to_nick: &HashMap<u32, String>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let nodes = db::nodes::get_nodes(db).await.unwrap_or_default();
-
-    // Build a list of nicks that are "online"
-    let mut names: Vec<String> = Vec::new();
-    for node in &nodes {
-        if is_node_online(node) {
-            if let Some(n) = node_to_nick.get(&node.node_num) {
-                names.push(n.clone());
-            }
+) -> Result<HashSet<String>, Box<dyn std::error::Error + Send + Sync>> {
+    // Resolve the mesh channel index for this IRC channel name so we can
+    // compute recent writers. If the channel isn't known yet, fall back to
+    // the "heard recently" set.
+    let ch_idx = channel_index(db, channel).await;
+    let name_set: HashSet<String> = match ch_idx {
+        Some(idx) => active_nicks_for_channel(db, idx, node_to_nick).await,
+        None => {
+            let nodes = db::nodes::get_nodes(db).await.unwrap_or_default();
+            nodes
+                .iter()
+                .filter(|n| is_node_online(n))
+                .filter_map(|n| node_to_nick.get(&n.node_num).cloned())
+                .collect()
         }
-    }
+    };
+    let mut names: Vec<String> = name_set.iter().cloned().collect();
+    names.sort();
 
     // RPL_NAMREPLY 353 — split into multiple lines if too long (max ~400 chars of nicks per line)
     let mut batch = String::new();
@@ -637,7 +726,7 @@ async fn send_names(
         )
         .await?;
 
-    Ok(())
+    Ok(name_set)
 }
 
 async fn send_who(

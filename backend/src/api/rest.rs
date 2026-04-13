@@ -3,7 +3,7 @@ use axum::Json;
 use prost::Message as ProstMessage;
 use serde::Serialize;
 
-use crate::api::types::{ActivityQuery, ApiResponse, AutoTracerouteConfig, ConnectRequest, IrcConfig, MessagesQuery, PacketDistributionQuery, SendMessageRequest, TcpProxyConfig, TelemetryQuery, TracerouteRequest, TraceroutesQuery};
+use crate::api::types::{ActivityQuery, ApiResponse, AutoTracerouteConfig, ConnectRequest, IrcConfig, MessagesQuery, NicklistConfig, PacketDistributionQuery, SendMessageRequest, TcpProxyConfig, TelemetryQuery, TracerouteRequest, TraceroutesQuery, WsEvent};
 use crate::ble::BleCommand;
 use crate::error::{AppError, AppResult};
 use crate::models::{ChannelInfo, ConnectionState, DeviceStatus, Message, Node, TelemetryPoint};
@@ -468,4 +468,51 @@ pub async fn trigger_traceroute(
 
     tracing::info!("Manual traceroute triggered to !{:08x}", req.node_num);
     Ok(Json(ApiResponse { data: "traceroute sent" }))
+}
+
+/// GET /api/nicklist/config — IRC nicklist cleanup configuration.
+pub async fn get_nicklist_config(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<NicklistConfig>>> {
+    let enabled = crate::db::settings::get_setting(&state.db, "nicklist_cleanup_enabled")
+        .await?
+        .map(|v| v == "true")
+        .unwrap_or(true);
+    let ttl_days = crate::db::settings::get_setting(&state.db, "nicklist_ttl_days")
+        .await?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(14);
+    Ok(Json(ApiResponse {
+        data: NicklistConfig { enabled, ttl_days },
+    }))
+}
+
+/// POST /api/nicklist/config — update nicklist cleanup configuration.
+pub async fn set_nicklist_config(
+    State(state): State<AppState>,
+    Json(cfg): Json<NicklistConfig>,
+) -> AppResult<Json<ApiResponse<NicklistConfig>>> {
+    crate::db::settings::set_setting(
+        &state.db,
+        "nicklist_cleanup_enabled",
+        if cfg.enabled { "true" } else { "false" },
+    )
+    .await?;
+    crate::db::settings::set_setting(
+        &state.db,
+        "nicklist_ttl_days",
+        &cfg.ttl_days.to_string(),
+    )
+    .await?;
+    Ok(Json(ApiResponse { data: cfg }))
+}
+
+/// POST /api/nicklist/cleanup — trigger a one-shot nicklist prune across all
+/// connected IRC sessions.
+pub async fn trigger_nicklist_cleanup(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<&'static str>>> {
+    let _ = state.broadcast_tx.send(WsEvent::NicklistCleanup);
+    tracing::info!("Manual nicklist cleanup triggered");
+    Ok(Json(ApiResponse { data: "cleanup requested" }))
 }

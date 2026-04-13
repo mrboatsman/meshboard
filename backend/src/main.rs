@@ -148,6 +148,28 @@ async fn main() {
         tracing::info!("IRC server disabled in settings");
     }
 
+    // Spawn the periodic IRC nicklist cleanup task. It just emits a
+    // WsEvent::NicklistCleanup every 30 minutes when enabled — each IRC
+    // session applies the prune itself.
+    let cleanup_db = state.db.clone();
+    let cleanup_tx = state.broadcast_tx.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30 * 60));
+        interval.tick().await; // consume immediate tick
+        loop {
+            interval.tick().await;
+            let enabled = db::settings::get_setting(&cleanup_db, "nicklist_cleanup_enabled")
+                .await
+                .ok()
+                .flatten()
+                .map(|v| v == "true")
+                .unwrap_or(true);
+            if enabled {
+                let _ = cleanup_tx.send(api::types::WsEvent::NicklistCleanup);
+            }
+        }
+    });
+
     // Spawn auto-traceroute scheduler
     let traceroute_scheduler = traceroute_scheduler::TracerouteScheduler::new(
         state.db.clone(),

@@ -47,6 +47,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/traceroutes/trigger", post(rest::trigger_traceroute))
         .route("/api/irc/config", get(rest::get_irc_config).post(rest::set_irc_config))
         .route("/api/tcp-proxy/config", get(rest::get_tcp_proxy_config).post(rest::set_tcp_proxy_config))
+        .route("/api/nicklist/config", get(rest::get_nicklist_config).post(rest::set_nicklist_config))
+        .route("/api/nicklist/cleanup", post(rest::trigger_nicklist_cleanup))
         .route("/api/ws", get(ws::ws_handler));
 
     // With the `frontend` feature, any non-/api GET falls through to the

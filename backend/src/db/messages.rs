@@ -161,6 +161,24 @@ pub async fn get_channels(pool: &SqlitePool) -> AppResult<Vec<ChannelInfo>> {
     Ok(out.into_values().collect())
 }
 
+/// Return the distinct node_nums that have sent a text message on a given
+/// channel since the provided cutoff timestamp.
+pub async fn recent_writers_for_channel(
+    pool: &SqlitePool,
+    channel: u32,
+    since: DateTime<Utc>,
+) -> AppResult<Vec<u32>> {
+    let rows = sqlx::query_as::<_, (i64,)>(
+        "SELECT DISTINCT from_node FROM messages
+         WHERE channel = ? AND rx_time >= ?",
+    )
+    .bind(channel as i64)
+    .bind(since.to_rfc3339())
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|r| r.0 as u32).collect())
+}
+
 /// The display name for a channel. Uses the configured name when known; falls
 /// back to "LongFast" for the primary channel and "Channel N" otherwise.
 pub fn display_channel_name(idx: u32, configured: Option<&str>) -> String {

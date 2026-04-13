@@ -14,6 +14,14 @@ pub enum WsEvent {
     NodeUpdate(Node),
     ConnectionStatus(DeviceStatus),
     NewTraceroute(Traceroute),
+    /// Request all IRC sessions to prune stale nicks from their channel lists.
+    NicklistCleanup,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NicklistConfig {
+    pub enabled: bool,
+    pub ttl_days: i64,
 }
 
 // -- REST request/response types --
