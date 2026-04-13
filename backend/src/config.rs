@@ -5,6 +5,7 @@ pub struct Config {
     pub db_path: String,
     pub api_port: u16,
     pub irc_port: u16,
+    pub tcp_proxy_port: u16,
 }
 
 impl Default for Config {
@@ -20,6 +21,10 @@ impl Default for Config {
                 .ok()
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(6667),
+            tcp_proxy_port: std::env::var("MESHBOARD_TCP_PROXY_PORT")
+                .ok()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(4403),
         }
     }
 }

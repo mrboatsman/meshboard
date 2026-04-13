@@ -6,6 +6,7 @@ mod error;
 mod irc;
 mod models;
 mod pipeline;
+mod tcp_proxy;
 mod traceroute_scheduler;
 
 use sqlx::SqlitePool;
@@ -59,27 +60,29 @@ async fn main() {
     };
 
     // Initialize BLE manager
-    let (ble_command_tx, ble_packet_rx, ble_status_rx) = match ble::BleManager::create().await {
-        Ok((manager, cmd_tx, pkt_rx, status_rx)) => {
-            tokio::spawn(manager.run(persisted_device));
-            (cmd_tx, pkt_rx, status_rx)
-        }
-        Err(e) => {
-            tracing::error!("Failed to initialize BLE manager: {e}");
-            tracing::warn!("Starting without BLE support — BLE commands will fail");
-            // Create dummy channels so the server can still start.
-            let (cmd_tx, _cmd_rx) = mpsc::channel(1);
-            let (_pkt_tx, pkt_rx) = mpsc::channel(1);
-            let (_status_tx, status_rx) = watch::channel(DeviceStatus {
-                state: models::ConnectionState::Disconnected,
-                device_id: None,
-                device_name: None,
-                connected_since: None,
-                reconnect_attempts: 0,
-            });
-            (cmd_tx, pkt_rx, status_rx)
-        }
-    };
+    let (ble_command_tx, ble_packet_rx, ble_raw_from_radio_tx, ble_status_rx) =
+        match ble::BleManager::create().await {
+            Ok((manager, cmd_tx, pkt_rx, raw_tx, status_rx)) => {
+                tokio::spawn(manager.run(persisted_device));
+                (cmd_tx, pkt_rx, raw_tx, status_rx)
+            }
+            Err(e) => {
+                tracing::error!("Failed to initialize BLE manager: {e}");
+                tracing::warn!("Starting without BLE support — BLE commands will fail");
+                // Create dummy channels so the server can still start.
+                let (cmd_tx, _cmd_rx) = mpsc::channel(1);
+                let (_pkt_tx, pkt_rx) = mpsc::channel(1);
+                let (raw_tx, _) = broadcast::channel::<Vec<u8>>(1);
+                let (_status_tx, status_rx) = watch::channel(DeviceStatus {
+                    state: models::ConnectionState::Disconnected,
+                    device_id: None,
+                    device_name: None,
+                    connected_since: None,
+                    reconnect_attempts: 0,
+                });
+                (cmd_tx, pkt_rx, raw_tx, status_rx)
+            }
+        };
 
     let state = AppState {
         db,
@@ -102,6 +105,35 @@ async fn main() {
         .flatten()
         .and_then(|v| v.parse().ok())
         .unwrap_or(config.irc_port);
+
+    // Spawn the TCP proxy (Meshtastic stream protocol) if enabled in settings.
+    // Lets the official Meshtastic app connect over TCP while the backend
+    // continues ingesting data — ToRadio/FromRadio bytes are forwarded verbatim.
+    let tcp_proxy_enabled = db::settings::get_setting(&state.db, "tcp_proxy_enabled")
+        .await
+        .ok()
+        .flatten()
+        .map(|v| v == "true")
+        .unwrap_or(false); // disabled by default — grants full device control
+
+    let tcp_proxy_port = db::settings::get_setting(&state.db, "tcp_proxy_port")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(config.tcp_proxy_port);
+
+    if tcp_proxy_enabled {
+        let proxy = tcp_proxy::TcpProxyServer::new(
+            tcp_proxy_port,
+            ble_raw_from_radio_tx,
+            state.ble_command_tx.clone(),
+        );
+        tokio::spawn(proxy.run());
+    } else {
+        tracing::info!("TCP proxy disabled in settings");
+        drop(ble_raw_from_radio_tx);
+    }
 
     if irc_enabled {
         let irc_server = irc::IrcServer::new(

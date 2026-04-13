@@ -14,7 +14,7 @@ use btleplug::api::{Characteristic, Peripheral as _, WriteType};
 use btleplug::platform::{Adapter, Peripheral};
 use chrono::Utc;
 use meshtastic::protobufs::{from_radio, to_radio, FromRadio, ToRadio};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -60,6 +60,7 @@ pub struct BleManager {
     adapter: Adapter,
     command_rx: mpsc::Receiver<BleCommand>,
     packet_tx: mpsc::Sender<FromRadio>,
+    raw_from_radio_tx: broadcast::Sender<Vec<u8>>,
     status_tx: watch::Sender<DeviceStatus>,
     connection: Option<ConnectionContext>,
     /// Whether auto-reconnect is suppressed (user explicitly disconnected).
@@ -77,6 +78,7 @@ impl BleManager {
             Self,
             mpsc::Sender<BleCommand>,
             mpsc::Receiver<FromRadio>,
+            broadcast::Sender<Vec<u8>>,
             watch::Receiver<DeviceStatus>,
         ),
         AppError,
@@ -85,6 +87,7 @@ impl BleManager {
 
         let (command_tx, command_rx) = mpsc::channel(32);
         let (packet_tx, packet_rx) = mpsc::channel(256);
+        let (raw_from_radio_tx, _) = broadcast::channel::<Vec<u8>>(256);
         let (status_tx, status_rx) = watch::channel(DeviceStatus {
             state: ConnectionState::Disconnected,
             device_id: None,
@@ -97,13 +100,14 @@ impl BleManager {
             adapter,
             command_rx,
             packet_tx,
+            raw_from_radio_tx: raw_from_radio_tx.clone(),
             status_tx,
             connection: None,
             suppress_reconnect: false,
             reconnect_attempts: 0,
         };
 
-        Ok((manager, command_tx, packet_rx, status_rx))
+        Ok((manager, command_tx, packet_rx, raw_from_radio_tx, status_rx))
     }
 
     /// Run the BLE manager event loop. This should be spawned as a tokio task.
@@ -429,6 +433,7 @@ impl BleManager {
                 continue;
             }
 
+            let _ = self.raw_from_radio_tx.send(data.clone());
             let from_radio = codec::decode_from_radio(&data)?;
             tracing::debug!("Config handshake received: id={}", from_radio.id);
 
@@ -473,6 +478,7 @@ impl BleManager {
                 break;
             }
 
+            let _ = self.raw_from_radio_tx.send(data.clone());
             match codec::decode_from_radio(&data) {
                 Ok(from_radio) => {
                     if self.packet_tx.send(from_radio).await.is_err() {

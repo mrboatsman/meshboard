@@ -60,6 +60,12 @@ pub struct IrcConfig {
     pub port: u16,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TcpProxyConfig {
+    pub enabled: bool,
+    pub port: u16,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct PacketDistributionQuery {
     /// Bucket size in minutes (default 60 = hourly)

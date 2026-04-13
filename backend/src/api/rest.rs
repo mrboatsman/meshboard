@@ -3,7 +3,7 @@ use axum::Json;
 use prost::Message as ProstMessage;
 use serde::Serialize;
 
-use crate::api::types::{ActivityQuery, ApiResponse, AutoTracerouteConfig, ConnectRequest, IrcConfig, MessagesQuery, PacketDistributionQuery, SendMessageRequest, TelemetryQuery, TracerouteRequest, TraceroutesQuery};
+use crate::api::types::{ActivityQuery, ApiResponse, AutoTracerouteConfig, ConnectRequest, IrcConfig, MessagesQuery, PacketDistributionQuery, SendMessageRequest, TcpProxyConfig, TelemetryQuery, TracerouteRequest, TraceroutesQuery};
 use crate::ble::BleCommand;
 use crate::error::{AppError, AppResult};
 use crate::models::{ChannelInfo, ConnectionState, DeviceStatus, Message, Node, TelemetryPoint};
@@ -337,6 +337,42 @@ pub async fn set_irc_config(
     )
     .await?;
     crate::db::settings::set_setting(&state.db, "irc_port", &config.port.to_string()).await?;
+
+    Ok(Json(ApiResponse { data: config }))
+}
+
+/// GET /api/tcp-proxy/config — get TCP proxy (Meshtastic stream) configuration.
+pub async fn get_tcp_proxy_config(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<TcpProxyConfig>>> {
+    let enabled = crate::db::settings::get_setting(&state.db, "tcp_proxy_enabled")
+        .await?
+        .map(|v| v == "true")
+        .unwrap_or(false);
+    let port = crate::db::settings::get_setting(&state.db, "tcp_proxy_port")
+        .await?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4403);
+
+    Ok(Json(ApiResponse {
+        data: TcpProxyConfig { enabled, port },
+    }))
+}
+
+/// POST /api/tcp-proxy/config — update TCP proxy configuration.
+/// Note: changes take effect on next backend restart.
+pub async fn set_tcp_proxy_config(
+    State(state): State<AppState>,
+    Json(config): Json<TcpProxyConfig>,
+) -> AppResult<Json<ApiResponse<TcpProxyConfig>>> {
+    crate::db::settings::set_setting(
+        &state.db,
+        "tcp_proxy_enabled",
+        if config.enabled { "true" } else { "false" },
+    )
+    .await?;
+    crate::db::settings::set_setting(&state.db, "tcp_proxy_port", &config.port.to_string())
+        .await?;
 
     Ok(Json(ApiResponse { data: config }))
 }
