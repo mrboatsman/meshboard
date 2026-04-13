@@ -29,12 +29,21 @@
   let tcpProxySaved = $state(false);
   let tcpProxyError = $state<string | null>(null);
 
+  // Nicklist cleanup settings (IRC NAMES pruning)
+  let nicklistEnabled = $state(true);
+  let nicklistTtlDays = $state(14);
+  let nicklistSaving = $state(false);
+  let nicklistSaved = $state(false);
+  let nicklistCleaning = $state(false);
+  let nicklistCleaned = $state(false);
+
   onMount(async () => {
     try {
-      const [ircRes, trRes, tcpRes] = await Promise.all([
+      const [ircRes, trRes, tcpRes, nlRes] = await Promise.all([
         fetch(`${API_BASE}/api/irc/config`),
         fetch(`${API_BASE}/api/traceroutes/config`),
         fetch(`${API_BASE}/api/tcp-proxy/config`),
+        fetch(`${API_BASE}/api/nicklist/config`),
       ]);
       if (ircRes.ok) {
         const { data } = await ircRes.json();
@@ -49,6 +58,11 @@
         const { data } = await tcpRes.json();
         tcpProxyEnabled = data.enabled;
         tcpProxyPort = data.port;
+      }
+      if (nlRes.ok) {
+        const { data } = await nlRes.json();
+        nicklistEnabled = data.enabled;
+        nicklistTtlDays = data.ttl_days;
       }
     } catch {
       // Backend not reachable
@@ -118,6 +132,36 @@
     } finally {
       tcpProxySaving = false;
     }
+  }
+
+  async function saveNicklistConfig() {
+    nicklistSaving = true;
+    nicklistSaved = false;
+    try {
+      const res = await fetch(`${API_BASE}/api/nicklist/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nicklistEnabled, ttl_days: nicklistTtlDays }),
+      });
+      if (res.ok) {
+        nicklistSaved = true;
+        setTimeout(() => nicklistSaved = false, 3000);
+      }
+    } catch { /* */ }
+    finally { nicklistSaving = false; }
+  }
+
+  async function runNicklistCleanup() {
+    nicklistCleaning = true;
+    nicklistCleaned = false;
+    try {
+      const res = await fetch(`${API_BASE}/api/nicklist/cleanup`, { method: 'POST' });
+      if (res.ok) {
+        nicklistCleaned = true;
+        setTimeout(() => nicklistCleaned = false, 3000);
+      }
+    } catch { /* */ }
+    finally { nicklistCleaning = false; }
   }
 
   async function handleScan() {
@@ -407,6 +451,66 @@
         <code class="text-mono connect-cmd">/connect localhost {ircPort}</code>
       </div>
     {/if}
+
+    <!-- Nicklist cleanup lives under IRC GATEWAY since it only affects IRC. -->
+    <div class="subsection">
+      <div class="subsection-header">
+        <span class="text-label-sm">NICKLIST CLEANUP</span>
+        <span class="status-label text-body-sm">
+          {nicklistEnabled ? 'ENABLED' : 'DISABLED'}
+        </span>
+      </div>
+
+      <p class="text-body-sm hint">
+        With cleanup enabled, a node only appears in an IRC channel's nicklist
+        if it has sent a text message on that channel within the last N days.
+        Runs every 30 minutes; you can also force it now or use
+        <code class="text-mono">/clean</code> from any IRC client.
+      </p>
+
+      <div class="irc-form">
+        <div class="toggle-row">
+          <label class="text-label-sm" for="nl-enabled">ENABLED</label>
+          <button
+            id="nl-enabled"
+            class="toggle-switch"
+            class:on={nicklistEnabled}
+            onclick={() => nicklistEnabled = !nicklistEnabled}
+            aria-label="Toggle nicklist cleanup"
+          >
+            <span class="toggle-knob"></span>
+          </button>
+        </div>
+
+        <div class="field-row">
+          <label class="text-label-sm" for="nl-ttl">TTL (DAYS)</label>
+          <input
+            id="nl-ttl"
+            type="number"
+            class="port-input text-mono"
+            min="1"
+            max="365"
+            bind:value={nicklistTtlDays}
+            disabled={!nicklistEnabled}
+          />
+        </div>
+
+        <div class="irc-actions">
+          <Button variant="primary" onclick={saveNicklistConfig} disabled={nicklistSaving}>
+            {nicklistSaving ? 'SAVING...' : 'SAVE'}
+          </Button>
+          <Button variant="secondary" onclick={runNicklistCleanup} disabled={nicklistCleaning}>
+            {nicklistCleaning ? 'CLEANING...' : 'CLEAN NOW'}
+          </Button>
+          {#if nicklistSaved}
+            <span class="save-ok text-label-sm">SAVED</span>
+          {/if}
+          {#if nicklistCleaned}
+            <span class="save-ok text-label-sm">CLEANUP SENT</span>
+          {/if}
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- TCP Proxy (Meshtastic stream) -->
@@ -776,6 +880,21 @@
     margin-top: var(--space-2);
     padding: var(--space-3);
     background: var(--surface-container);
+  }
+
+  .subsection {
+    margin-top: var(--space-4);
+    padding: var(--space-4);
+    background: var(--surface-container);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .subsection-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
   }
 
   .irc-connect-info .text-label-sm {
