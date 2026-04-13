@@ -3,7 +3,7 @@
 //! IRC clients (irssi, weechat, HexChat, etc.) connect on a configurable TCP port
 //! and interact with the mesh as if it were an IRC network.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -117,23 +117,51 @@ fn ident_for_node(node: &Node) -> String {
     }
 }
 
-fn channel_name(index: u32) -> String {
-    if index == 0 {
-        "#longfast".to_string()
+/// Sanitize a channel name for IRC: lowercase, alphanumerics + `_`/`-` only.
+fn sanitize_channel(name: &str) -> String {
+    let s: String = name
+        .to_ascii_lowercase()
+        .replace(' ', "_")
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if s.is_empty() {
+        "channel".to_string()
     } else {
-        format!("#channel-{}", index)
+        s
     }
 }
 
-fn channel_index(name: &str) -> Option<u32> {
+/// Return the IRC channel name for an index, using the configured name if
+/// known. The `#` prefix is included.
+async fn channel_name(db: &SqlitePool, index: u32) -> String {
+    let configured = db::channels::list_active(db).await.unwrap_or_default();
+    let name = configured
+        .iter()
+        .find(|c| c.idx as u32 == index)
+        .and_then(|c| c.name.as_deref());
+    let display = db::messages::display_channel_name(index, name);
+    format!("#{}", sanitize_channel(&display))
+}
+
+/// Parse an IRC channel name back to a mesh channel index by looking up
+/// configured channels.
+async fn channel_index(db: &SqlitePool, name: &str) -> Option<u32> {
     let lower = name.to_ascii_lowercase();
-    if lower == "#longfast" {
-        Some(0)
-    } else if let Some(rest) = lower.strip_prefix("#channel-") {
-        rest.parse().ok()
-    } else {
-        None
+    let target = lower.strip_prefix('#').unwrap_or(&lower);
+    // Look up configured channels
+    let configured = db::channels::list_active(db).await.unwrap_or_default();
+    for c in &configured {
+        let display = db::messages::display_channel_name(c.idx as u32, c.name.as_deref());
+        if sanitize_channel(&display) == target {
+            return Some(c.idx as u32);
+        }
     }
+    // Fallback legacy names for pre-config state
+    if target == "longfast" {
+        return Some(0);
+    }
+    target.strip_prefix("channel-").and_then(|r| r.parse().ok())
 }
 
 /// Build a deduplicated nick map from the database. Returns (nick -> node_num) and (node_num -> nick).
@@ -264,12 +292,28 @@ async fn handle_client(
     writer.write_all(server_numeric("003", &my_nick, ":This server was created just now").as_bytes()).await?;
     writer.write_all(server_numeric("004", &my_nick, &format!("{} meshboard-0.1 o o", SERVER_NAME)).as_bytes()).await?;
 
-    // Auto-join #longfast
-    let default_channel = "#longfast";
-    send_join(&mut writer, &my_nick, &user, default_channel, &state.db, &node_to_nick).await?;
+    // Auto-join all active configured channels. Falls back to #longfast if
+    // the device config hasn't arrived yet.
+    let active = db::channels::list_active(&state.db).await.unwrap_or_default();
+    let auto_join: Vec<String> = if active.is_empty() {
+        vec!["#longfast".to_string()]
+    } else {
+        let mut v: Vec<String> = Vec::new();
+        for c in &active {
+            v.push(channel_name(&state.db, c.idx as u32).await);
+        }
+        v
+    };
+    for chan in &auto_join {
+        send_join(&mut writer, &my_nick, &user, chan, &state.db, &node_to_nick).await?;
+    }
 
     // Track which channels this client has joined
-    let mut joined_channels: Vec<String> = vec![default_channel.to_string()];
+    let mut joined_channels: Vec<String> = auto_join;
+
+    // packet_ids this client sent, so we can skip echoing them back as PRIVMSGs
+    // (otherwise the IRC client would see its own message twice).
+    let mut sent_packet_ids: HashSet<u32> = HashSet::new();
 
     // Subscribe to broadcast events
     let mut event_rx = state.broadcast_tx.subscribe();
@@ -321,8 +365,8 @@ async fn handle_client(
                         let text = text.trim_start_matches(':').to_string();
                         if target.starts_with('#') {
                             // Channel message -> mesh broadcast
-                            if let Some(ch_idx) = channel_index(&target) {
-                                if let Err(e) = crate::outgoing::send_text_message(
+                            if let Some(ch_idx) = channel_index(&state.db, &target).await {
+                                match crate::outgoing::send_text_message(
                                     &state.db,
                                     &state.ble_command_tx,
                                     &state.broadcast_tx,
@@ -332,13 +376,14 @@ async fn handle_client(
                                 )
                                 .await
                                 {
-                                    tracing::error!("IRC: failed to send channel message: {}", e);
+                                    Ok(pid) => { sent_packet_ids.insert(pid); }
+                                    Err(e) => tracing::error!("IRC: failed to send channel message: {}", e),
                                 }
                             }
                         } else {
                             // DM to a nick -> mesh DM
                             if let Some(&dest_node) = nick_to_node.get(&target) {
-                                if let Err(e) = crate::outgoing::send_text_message(
+                                match crate::outgoing::send_text_message(
                                     &state.db,
                                     &state.ble_command_tx,
                                     &state.broadcast_tx,
@@ -348,7 +393,8 @@ async fn handle_client(
                                 )
                                 .await
                                 {
-                                    tracing::error!("IRC: failed to send DM: {}", e);
+                                    Ok(pid) => { sent_packet_ids.insert(pid); }
+                                    Err(e) => tracing::error!("IRC: failed to send DM: {}", e),
                                 }
                             } else {
                                 writer.write_all(server_numeric("401", &my_nick, &format!("{} :No such nick", target)).as_bytes()).await?;
@@ -401,11 +447,14 @@ async fn handle_client(
             event = event_rx.recv() => {
                 match event {
                     Ok(WsEvent::NewMessage(msg)) => {
-                        // Skip messages we sent ourselves
-                        if my_node_num == Some(msg.from_node) {
+                        // Skip the echo of messages this particular IRC client
+                        // just sent (the client already rendered them locally).
+                        // Self-node messages from other sources (the web UI or
+                        // another IRC client) should still be forwarded.
+                        if sent_packet_ids.remove(&msg.packet_id) {
                             continue;
                         }
-                        let chan = channel_name(msg.channel);
+                        let chan = channel_name(&state.db, msg.channel).await;
                         if !joined_channels.contains(&chan) {
                             // Check if it's a DM to us
                             if my_node_num == Some(msg.to_node) {

@@ -19,6 +19,9 @@ use crate::models::Message;
 
 /// Send a text message out via BLE, then record it locally (DB + WS broadcast)
 /// so the web UI and other IRC clients can see it.
+/// Send a text message and return the generated packet_id, so callers can
+/// recognize the echo that comes back through the WS broadcast as their own
+/// and avoid double-displaying it.
 pub async fn send_text_message(
     db: &SqlitePool,
     ble_tx: &mpsc::Sender<BleCommand>,
@@ -26,7 +29,7 @@ pub async fn send_text_message(
     text: String,
     channel: u32,
     to_node: u32,
-) -> AppResult<()> {
+) -> AppResult<u32> {
     let my_node_num: u32 = db::settings::get_setting(db, "my_node_num")
         .await?
         .and_then(|s| s.parse().ok())
@@ -79,5 +82,5 @@ pub async fn send_text_message(
         let _ = event_tx.send(WsEvent::NewMessage(inserted));
     }
 
-    Ok(())
+    Ok(packet_id)
 }

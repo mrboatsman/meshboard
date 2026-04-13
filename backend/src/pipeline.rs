@@ -76,7 +76,37 @@ async fn handle_from_radio(
             db::settings::set_setting(db, "my_node_num", &info.my_node_num.to_string()).await?;
         }
         PayloadVariant::Channel(ch) => {
-            tracing::info!("Channel config: index={}", ch.index);
+            use protobufs::channel::Role;
+            let role = match Role::try_from(ch.role).unwrap_or(Role::Disabled) {
+                Role::Disabled => "disabled",
+                Role::Primary => "primary",
+                Role::Secondary => "secondary",
+            };
+            let (name, psk_set, uplink, downlink) = match &ch.settings {
+                Some(s) => (
+                    if s.name.is_empty() { None } else { Some(s.name.clone()) },
+                    !s.psk.is_empty(),
+                    s.uplink_enabled,
+                    s.downlink_enabled,
+                ),
+                None => (None, false, false, false),
+            };
+            tracing::info!(
+                "Channel config: index={} role={} name={:?}",
+                ch.index,
+                role,
+                name
+            );
+            db::channels::upsert_channel(
+                db,
+                ch.index as u32,
+                name.as_deref(),
+                role,
+                psk_set,
+                uplink,
+                downlink,
+            )
+            .await?;
         }
         PayloadVariant::Config(_) => {
             tracing::info!("Config packet received");

@@ -107,23 +107,68 @@ pub async fn get_messages(
 }
 
 pub async fn get_channels(pool: &SqlitePool) -> AppResult<Vec<ChannelInfo>> {
-    let rows = sqlx::query_as::<_, ChannelRow>(
+    // Combine configured channels (from device config) with any channel that
+    // has messages — a channel may exist in the device config without any
+    // messages yet, and messages may have arrived on channels before we saw
+    // the config.
+    let configured = crate::db::channels::list_active(pool).await?;
+
+    let stat_rows = sqlx::query_as::<_, ChannelRow>(
         "SELECT channel, COUNT(*) as message_count, MAX(rx_time) as last_message_at
          FROM messages
          GROUP BY channel
-         ORDER BY channel"
+         ORDER BY channel",
     )
     .fetch_all(pool)
     .await?;
 
-    Ok(rows.into_iter().map(|r| ChannelInfo {
-        index: r.channel as u32,
-        name: format!("#{}", r.channel),
-        message_count: r.message_count,
-        last_message_at: r.last_message_at
+    use std::collections::BTreeMap;
+    let mut stats: BTreeMap<u32, (i64, Option<DateTime<Utc>>)> = BTreeMap::new();
+    for r in stat_rows {
+        let last = r
+            .last_message_at
             .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
-            .map(|dt| dt.with_timezone(&Utc)),
-    }).collect())
+            .map(|dt| dt.with_timezone(&Utc));
+        stats.insert(r.channel as u32, (r.message_count, last));
+    }
+
+    let mut out: BTreeMap<u32, ChannelInfo> = BTreeMap::new();
+
+    for c in configured {
+        let idx = c.idx as u32;
+        let (count, last) = stats.remove(&idx).unwrap_or((0, None));
+        out.insert(
+            idx,
+            ChannelInfo {
+                index: idx,
+                name: display_channel_name(idx, c.name.as_deref()),
+                message_count: count,
+                last_message_at: last,
+            },
+        );
+    }
+
+    // Any channel that had messages but no configuration row (fallback).
+    for (idx, (count, last)) in stats {
+        out.entry(idx).or_insert(ChannelInfo {
+            index: idx,
+            name: display_channel_name(idx, None),
+            message_count: count,
+            last_message_at: last,
+        });
+    }
+
+    Ok(out.into_values().collect())
+}
+
+/// The display name for a channel. Uses the configured name when known; falls
+/// back to "LongFast" for the primary channel and "Channel N" otherwise.
+pub fn display_channel_name(idx: u32, configured: Option<&str>) -> String {
+    match configured {
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ if idx == 0 => "LongFast".to_string(),
+        _ => format!("Channel {}", idx),
+    }
 }
 
 #[derive(sqlx::FromRow)]

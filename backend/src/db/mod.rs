@@ -1,3 +1,4 @@
+pub mod channels;
 pub mod links;
 pub mod messages;
 pub mod nodes;
