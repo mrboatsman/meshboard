@@ -37,7 +37,7 @@
   async function loadActivity() {
     loading = true;
     try {
-      const res = await fetch('http://localhost:3000/api/nodes/activity');
+      const res = await fetch('/api/nodes/activity');
       if (res.ok) {
         const { data } = await res.json();
         activity = data;
@@ -341,7 +341,11 @@
             onclick={() => toggleNode(node.node_num)}
           >
             <span class="legend-dot" style:background={hiddenNodes.has(node.node_num) ? 'var(--surface-bright)' : color}></span>
-            <span class="legend-name text-body-sm">{getNodeName(node.node_num)}</span>
+            <a
+              class="legend-name text-body-sm node-inline-link"
+              href="/nodes/{node.node_num}"
+              onclick={(e) => e.stopPropagation()}
+            >{getNodeName(node.node_num)}</a>
             <span class="legend-count text-mono">{meshCount}</span>
             {#if mqttCount > 0}
               <span class="legend-mqtt text-mono" title="via MQTT">{mqttCount}m</span>
@@ -527,5 +531,15 @@
   .hint {
     color: var(--on-surface-variant);
     opacity: 0.5;
+  }
+  .node-inline-link {
+    color: inherit;
+    text-decoration: none;
+    border-bottom: 1px dotted transparent;
+    transition: color 0.15s, border-color 0.15s;
+  }
+  .node-inline-link:hover {
+    color: var(--primary-fixed-dim);
+    border-bottom-color: currentColor;
   }
 </style>

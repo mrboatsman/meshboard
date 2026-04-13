@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatNodeId, formatTimestamp } from '$lib/utils/format';
+  import NodeLink from '$lib/components/shared/NodeLink.svelte';
   import { getMesh } from '$lib/stores/context';
   import type { TrafficEntry } from '$lib/stores/mesh.svelte';
 
@@ -72,7 +73,7 @@
         {:else}
           {#each entries as entry}
             <tr class="clickable-row" onclick={() => selectedEntry = entry}>
-              <td class="node-id">{formatNodeId(entry.nodeNum)}</td>
+              <td class="node-id"><NodeLink nodeNum={entry.nodeNum}>{formatNodeId(entry.nodeNum)}</NodeLink></td>
               <td>
                 <span class="payload-type" style:color={typeColor(entry.type)}>
                   {entry.type}
@@ -103,11 +104,11 @@
       <div class="modal-meta">
         <div class="meta-row">
           <span class="meta-label text-label-sm">NODE</span>
-          <span class="meta-value text-mono">{getNodeName(selectedEntry.nodeNum)}</span>
+          <span class="meta-value text-mono"><NodeLink nodeNum={selectedEntry.nodeNum}>{getNodeName(selectedEntry.nodeNum)}</NodeLink></span>
         </div>
         <div class="meta-row">
           <span class="meta-label text-label-sm">NODE ID</span>
-          <span class="meta-value text-mono">{formatNodeId(selectedEntry.nodeNum)}</span>
+          <span class="meta-value text-mono"><NodeLink nodeNum={selectedEntry.nodeNum}>{formatNodeId(selectedEntry.nodeNum)}</NodeLink></span>
         </div>
         <div class="meta-row">
           <span class="meta-label text-label-sm">TYPE</span>

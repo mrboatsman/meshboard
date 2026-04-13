@@ -2,6 +2,7 @@
   import type { TelemetryPoint, Node } from '$lib/types/mesh';
   import { formatTimestamp, formatNodeId } from '$lib/utils/format';
   import { getMesh } from '$lib/stores/context';
+  import NodeLink from '$lib/components/shared/NodeLink.svelte';
 
   interface Props {
     points: TelemetryPoint[];
@@ -57,7 +58,7 @@
           <td class="text-mono">{formatTimestamp(point.server_time)}</td>
           <td class="text-label-sm kind">{point.kind.replace(/_/g, ' ')}</td>
           <td class="text-mono value">{formatValue(point.kind, point.value)}</td>
-          <td class="text-mono">{getNodeName(point.node_num)}</td>
+          <td class="text-mono"><NodeLink nodeNum={point.node_num}>{getNodeName(point.node_num)}</NodeLink></td>
         </tr>
       {/each}
       {#if sorted.length === 0}

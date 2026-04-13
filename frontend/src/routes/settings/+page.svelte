@@ -4,11 +4,16 @@
 
   import { onMount } from 'svelte';
 
-  const API_BASE = 'http://localhost:3000';
+  const API_BASE = '';
   const connection = getConnection();
 
   let pin = $state('');
   let selectedDeviceId = $state<string | null>(null);
+
+  // Auto-traceroute settings
+  let tracerouteEnabled = $state(true);
+  let tracerouteSaving = $state(false);
+  let tracerouteSaved = $state(false);
 
   // IRC settings
   let ircEnabled = $state(true);
@@ -19,16 +24,40 @@
 
   onMount(async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/irc/config`);
-      if (res.ok) {
-        const { data } = await res.json();
+      const [ircRes, trRes] = await Promise.all([
+        fetch(`${API_BASE}/api/irc/config`),
+        fetch(`${API_BASE}/api/traceroutes/config`),
+      ]);
+      if (ircRes.ok) {
+        const { data } = await ircRes.json();
         ircEnabled = data.enabled;
         ircPort = data.port;
+      }
+      if (trRes.ok) {
+        const { data } = await trRes.json();
+        tracerouteEnabled = data.enabled;
       }
     } catch {
       // Backend not reachable
     }
   });
+
+  async function saveTracerouteConfig() {
+    tracerouteSaving = true;
+    tracerouteSaved = false;
+    try {
+      const res = await fetch(`${API_BASE}/api/traceroutes/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: tracerouteEnabled }),
+      });
+      if (res.ok) {
+        tracerouteSaved = true;
+        setTimeout(() => tracerouteSaved = false, 3000);
+      }
+    } catch { /* */ }
+    finally { tracerouteSaving = false; }
+  }
 
   async function saveIrcConfig() {
     ircSaving = true;
@@ -238,6 +267,46 @@
       </ul>
     </section>
   {/if}
+
+  <!-- Auto-Traceroute Settings -->
+  <section class="card">
+    <div class="card-header">
+      <h2 class="text-label-lg">AUTO TRACEROUTE</h2>
+      <div class="status-row">
+        <span class="status-dot" class:connected={tracerouteEnabled}></span>
+        <span class="text-body-sm status-label">{tracerouteEnabled ? 'ENABLED' : 'DISABLED'}</span>
+      </div>
+    </div>
+
+    <p class="text-body-sm hint">
+      Periodically sends traceroute requests to all active nodes to map mesh topology and link quality.
+      Runs every 30 minutes with 10 second spacing between nodes to avoid flooding.
+    </p>
+
+    <div class="irc-form">
+      <div class="toggle-row">
+        <label class="text-label-sm" for="tr-enabled">ENABLED</label>
+        <button
+          id="tr-enabled"
+          class="toggle-switch"
+          class:on={tracerouteEnabled}
+          onclick={() => tracerouteEnabled = !tracerouteEnabled}
+          aria-label="Toggle auto traceroute"
+        >
+          <span class="toggle-knob"></span>
+        </button>
+      </div>
+
+      <div class="irc-actions">
+        <Button variant="primary" onclick={saveTracerouteConfig} disabled={tracerouteSaving}>
+          {tracerouteSaving ? 'SAVING...' : 'SAVE'}
+        </Button>
+        {#if tracerouteSaved}
+          <span class="save-ok text-label-sm">SAVED</span>
+        {/if}
+      </div>
+    </div>
+  </section>
 
   <!-- IRC Gateway Settings -->
   <section class="card">

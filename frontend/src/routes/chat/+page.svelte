@@ -19,7 +19,7 @@
   );
 
   function handleSend(text: string) {
-    fetch('http://localhost:3000/api/messages/send', {
+    fetch('/api/messages/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, channel: chat.activeChannel }),

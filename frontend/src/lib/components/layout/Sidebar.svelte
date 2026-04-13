@@ -5,6 +5,7 @@
   const navItems = [
     { label: 'DASHBOARD', icon: 'dashboard', href: '/' },
     { label: 'TELEMETRY', icon: 'chart', href: '/telemetry' },
+    { label: 'NETWORK', icon: 'network', href: '/network' },
     { label: 'CHAT', icon: 'message', href: '/chat' },
     { label: 'SETTINGS', icon: 'settings', href: '/settings' },
   ] as const;

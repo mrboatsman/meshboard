@@ -10,7 +10,13 @@
 
   let { children } = $props();
 
-  const ws = new WebSocketManager('ws://localhost:3000/api/ws');
+  // Same-origin WebSocket: in dev this goes through vite's proxy on :5173,
+  // in production it hits the Rust backend that's serving the frontend too.
+  const wsUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/api/ws`
+      : '';
+  const ws = new WebSocketManager(wsUrl);
   const mesh = new MeshState();
   const chat = new ChatState(mesh);
   const telemetry = new TelemetryState(mesh);

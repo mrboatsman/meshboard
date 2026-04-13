@@ -11,7 +11,7 @@
 
   onMount(async () => {
     try {
-      const res = await fetch('http://localhost:3000/api/nodes/calendar');
+      const res = await fetch('/api/nodes/calendar');
       if (res.ok) {
         const json = await res.json();
         data = json.data ?? [];

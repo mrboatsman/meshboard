@@ -6,6 +6,7 @@
   import TelemetryChart from '$lib/components/telemetry/TelemetryChart.svelte';
   import TelemetryTable from '$lib/components/telemetry/TelemetryTable.svelte';
   import ActivityTimeline from '$lib/components/telemetry/ActivityTimeline.svelte';
+  import MetricDistribution from '$lib/components/telemetry/MetricDistribution.svelte';
   import Button from '$lib/components/shared/Button.svelte';
 
   const telemetry = getTelemetry();
@@ -31,7 +32,7 @@
 
   async function loadNodeTelemetry(nodeNum: number) {
     try {
-      const res = await fetch(`http://localhost:3000/api/telemetry?node_num=${nodeNum}&limit=5000`);
+      const res = await fetch(`/api/telemetry?node_num=${nodeNum}&limit=5000`);
       if (res.ok) {
         const { data } = await res.json();
         const points = data as TelemetryPoint[];
@@ -103,6 +104,11 @@
   <!-- Node activity timeline -->
   <section class="timeline-section">
     <ActivityTimeline />
+  </section>
+
+  <!-- Metric type distribution -->
+  <section class="timeline-section">
+    <MetricDistribution />
   </section>
 
   <div class="section-divider"></div>

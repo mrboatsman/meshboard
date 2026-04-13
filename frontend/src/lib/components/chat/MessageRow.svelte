@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Message } from '$lib/types/mesh';
   import { formatTimestamp, formatNodeId, nodeColor } from '$lib/utils/format';
+  import NodeLink from '$lib/components/shared/NodeLink.svelte';
 
   interface Props {
     message: Message;
@@ -26,7 +27,7 @@
 
 <div class="message-row">
   <span class="timestamp">[{timestamp}]</span>
-  <span class="bracket">&lt;</span><span class="username" style:color={color}>{username}</span><span class="bracket">&gt;</span>
+  <span class="bracket">&lt;</span><NodeLink nodeNum={message.from_node} class="username-link"><span class="username" style:color={color}>{username}</span></NodeLink><span class="bracket">&gt;</span>
   <span class="text">{message.text}</span>
   {#if signalInfo}
     <span class="signal">{signalInfo}</span>

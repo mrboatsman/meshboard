@@ -1,6 +1,6 @@
 import type { DeviceStatus, ConnectionState } from '$lib/types/mesh';
 
-const API_BASE = 'http://localhost:3000';
+const API_BASE = '';
 
 export interface ScannedDevice {
   id: string;
