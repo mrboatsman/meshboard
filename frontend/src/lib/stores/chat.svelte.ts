@@ -22,6 +22,18 @@ export class ChatState {
       number,
       { index: number; name: string; messageCount: number; lastMessageAt: string | null }
     >();
+
+    // Seed from device-configured channels so empty channels are still visible.
+    for (const c of this.mesh.configuredChannels) {
+      channelSet.set(c.index, {
+        index: c.index,
+        name: c.name,
+        messageCount: c.message_count,
+        lastMessageAt: c.last_message_at,
+      });
+    }
+
+    // Overlay live message stats (handles messages arriving after initial load).
     for (const msg of this.mesh.messages) {
       const existing = channelSet.get(msg.channel);
       if (!existing) {
@@ -31,13 +43,19 @@ export class ChatState {
           messageCount: 1,
           lastMessageAt: msg.server_time,
         });
-      } else {
+      } else if (!this.mesh.configuredChannels.some((c) => c.index === msg.channel)) {
+        // Only count messages manually for channels not covered by the API
+        // snapshot — otherwise we'd double-count messages already in the
+        // message_count from the backend.
         existing.messageCount++;
         if (msg.server_time > (existing.lastMessageAt ?? '')) {
           existing.lastMessageAt = msg.server_time;
         }
+      } else if (msg.server_time > (existing.lastMessageAt ?? '')) {
+        existing.lastMessageAt = msg.server_time;
       }
     }
+
     if (!channelSet.has(0)) {
       channelSet.set(0, { index: 0, name: 'LongFast', messageCount: 0, lastMessageAt: null });
     }

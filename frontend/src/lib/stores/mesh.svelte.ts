@@ -1,4 +1,4 @@
-import type { Node, Message, TelemetryPoint } from '$lib/types/mesh';
+import type { Node, Message, TelemetryPoint, ChannelInfo } from '$lib/types/mesh';
 
 const API_BASE = '';
 
@@ -17,6 +17,8 @@ export class MeshState {
   messages = $state<Message[]>([]);
   telemetry = $state<Map<number, TelemetryPoint[]>>(new Map());
   recentTraffic = $state<TrafficEntry[]>([]);
+  /** Device-configured channels (incl. empty ones). Fetched once on load. */
+  configuredChannels = $state<ChannelInfo[]>([]);
   loaded = $state(false);
 
   onlineNodes = $derived([...this.nodes.values()]);
@@ -26,10 +28,11 @@ export class MeshState {
   /** Load initial data from the REST API (nodes, messages, telemetry already in DB). */
   async loadInitialData(): Promise<void> {
     try {
-      const [nodesRes, messagesRes, telemetryRes] = await Promise.all([
+      const [nodesRes, messagesRes, telemetryRes, channelsRes] = await Promise.all([
         fetch(`${API_BASE}/api/nodes`),
         fetch(`${API_BASE}/api/messages?limit=200`),
         fetch(`${API_BASE}/api/telemetry?limit=1000`),
+        fetch(`${API_BASE}/api/channels`),
       ]);
 
       if (nodesRes.ok) {
@@ -56,6 +59,11 @@ export class MeshState {
           telMap.set(point.node_num, existing);
         }
         this.telemetry = telMap;
+      }
+
+      if (channelsRes.ok) {
+        const { data } = await channelsRes.json();
+        this.configuredChannels = data as ChannelInfo[];
       }
 
       this.loaded = true;
