@@ -22,11 +22,19 @@
   let ircSaved = $state(false);
   let ircError = $state<string | null>(null);
 
+  // TCP proxy (Meshtastic stream protocol) settings
+  let tcpProxyEnabled = $state(false);
+  let tcpProxyPort = $state(4403);
+  let tcpProxySaving = $state(false);
+  let tcpProxySaved = $state(false);
+  let tcpProxyError = $state<string | null>(null);
+
   onMount(async () => {
     try {
-      const [ircRes, trRes] = await Promise.all([
+      const [ircRes, trRes, tcpRes] = await Promise.all([
         fetch(`${API_BASE}/api/irc/config`),
         fetch(`${API_BASE}/api/traceroutes/config`),
+        fetch(`${API_BASE}/api/tcp-proxy/config`),
       ]);
       if (ircRes.ok) {
         const { data } = await ircRes.json();
@@ -36,6 +44,11 @@
       if (trRes.ok) {
         const { data } = await trRes.json();
         tracerouteEnabled = data.enabled;
+      }
+      if (tcpRes.ok) {
+        const { data } = await tcpRes.json();
+        tcpProxyEnabled = data.enabled;
+        tcpProxyPort = data.port;
       }
     } catch {
       // Backend not reachable
@@ -80,6 +93,30 @@
       ircError = `Error: ${e}`;
     } finally {
       ircSaving = false;
+    }
+  }
+
+  async function saveTcpProxyConfig() {
+    tcpProxySaving = true;
+    tcpProxySaved = false;
+    tcpProxyError = null;
+    try {
+      const res = await fetch(`${API_BASE}/api/tcp-proxy/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: tcpProxyEnabled, port: tcpProxyPort }),
+      });
+      if (res.ok) {
+        tcpProxySaved = true;
+        setTimeout(() => tcpProxySaved = false, 3000);
+      } else {
+        const body = await res.json().catch(() => ({}));
+        tcpProxyError = body.error ?? 'Failed to save';
+      }
+    } catch (e) {
+      tcpProxyError = `Error: ${e}`;
+    } finally {
+      tcpProxySaving = false;
     }
   }
 
@@ -372,6 +409,76 @@
     {/if}
   </section>
 
+  <!-- TCP Proxy (Meshtastic stream) -->
+  <section class="card">
+    <div class="card-header">
+      <h2 class="text-label-lg">TCP PROXY</h2>
+      <div class="status-row">
+        <span class="status-dot" class:connected={tcpProxyEnabled}></span>
+        <span class="text-body-sm status-label">{tcpProxyEnabled ? 'ENABLED' : 'DISABLED'}</span>
+      </div>
+    </div>
+
+    <p class="text-body-sm hint">
+      Exposes the Meshtastic stream protocol over TCP so the official Meshtastic app
+      (or any stream-protocol client) can connect while the backend keeps ingesting
+      data. ToRadio / FromRadio bytes are forwarded verbatim — clients can view live
+      data and change device settings.
+    </p>
+
+    <p class="text-body-sm hint warn">
+      // WARNING: grants full device control to anyone on your network. Firewall the port.
+    </p>
+
+    <div class="irc-form">
+      <div class="toggle-row">
+        <label class="text-label-sm" for="tcp-enabled">ENABLED</label>
+        <button
+          id="tcp-enabled"
+          class="toggle-switch"
+          class:on={tcpProxyEnabled}
+          onclick={() => tcpProxyEnabled = !tcpProxyEnabled}
+          aria-label="Toggle TCP proxy"
+        >
+          <span class="toggle-knob"></span>
+        </button>
+      </div>
+
+      <div class="field-row">
+        <label class="text-label-sm" for="tcp-port">PORT</label>
+        <input
+          id="tcp-port"
+          type="number"
+          class="port-input text-mono"
+          min="1024"
+          max="65535"
+          bind:value={tcpProxyPort}
+          disabled={!tcpProxyEnabled}
+        />
+      </div>
+
+      <div class="irc-actions">
+        <Button variant="primary" onclick={saveTcpProxyConfig} disabled={tcpProxySaving}>
+          {tcpProxySaving ? 'SAVING...' : 'SAVE'}
+        </Button>
+        {#if tcpProxySaved}
+          <span class="save-ok text-label-sm">SAVED — RESTART BACKEND TO APPLY</span>
+        {/if}
+      </div>
+
+      {#if tcpProxyError}
+        <div class="irc-error text-body-sm">{tcpProxyError}</div>
+      {/if}
+    </div>
+
+    {#if tcpProxyEnabled}
+      <div class="irc-connect-info">
+        <span class="text-label-sm">CONNECT FROM APP</span>
+        <code class="text-mono connect-cmd">&lt;host&gt;:{tcpProxyPort}</code>
+      </div>
+    {/if}
+  </section>
+
   {#if connection.error}
     <div class="error-bar">
       <span class="text-body-sm">{connection.error}</span>
@@ -458,6 +565,7 @@
   .id-text { font-size: 11px; opacity: 0.6; }
 
   .hint { color: var(--on-surface-variant); }
+  .hint.warn { color: var(--tertiary-container, var(--error)); }
 
   .actions { margin-top: var(--space-2); }
 
