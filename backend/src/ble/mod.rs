@@ -6,6 +6,7 @@
 //!        └──────────── Reconnecting <───────────────────────────┘
 
 pub mod codec;
+pub mod pairing;
 pub mod scanner;
 
 use std::time::Duration;
@@ -38,7 +39,12 @@ pub enum BleCommand {
         reply: oneshot::Sender<Result<Vec<scanner::DiscoveredDevice>, AppError>>,
     },
     /// Connect to a device by its BLE peripheral ID.
-    Connect { device_id: String },
+    Connect {
+        device_id: String,
+        /// Optional pairing PIN. Used on Linux if the device isn't already
+        /// paired; ignored once a bond exists.
+        pin: Option<String>,
+    },
     /// Disconnect from the currently connected device.
     Disconnect,
     /// Send a raw protobuf packet to the device.
@@ -49,7 +55,6 @@ pub enum BleCommand {
 struct ConnectionContext {
     peripheral: Peripheral,
     device_id: String,
-    device_name: Option<String>,
     toradio_char: Characteristic,
     fromradio_char: Characteristic,
     _fromnum_char: Characteristic,
@@ -121,7 +126,7 @@ impl BleManager {
         if let Some(ref device_id) = auto_connect_target {
             tracing::info!("Reconnecting to persisted device: {device_id}");
             self.suppress_reconnect = false;
-            if let Err(e) = self.do_connect(device_id.clone()).await {
+            if let Err(e) = self.do_connect(device_id.clone(), None).await {
                 tracing::warn!("Failed to reconnect to persisted device: {e}");
                 // Will enter reconnect loop below
             }
@@ -193,7 +198,7 @@ impl BleManager {
                             );
                             self.update_status(|s| s.reconnect_attempts = self.reconnect_attempts);
 
-                            match self.do_connect(device_id.clone()).await {
+                            match self.do_connect(device_id.clone(), None).await {
                                 Ok(()) => {
                                     tracing::info!("Reconnected to {}", device_id);
                                     reconnect_backoff = Duration::from_secs(1);
@@ -240,14 +245,14 @@ impl BleManager {
                 }
                 let _ = reply.send(result);
             }
-            BleCommand::Connect { device_id } => {
+            BleCommand::Connect { device_id, pin } => {
                 if self.connection.is_some() {
                     tracing::warn!("Already connected — disconnect first");
                     return;
                 }
                 self.suppress_reconnect = false;
                 self.reconnect_attempts = 0;
-                if let Err(e) = self.do_connect(device_id).await {
+                if let Err(e) = self.do_connect(device_id, pin).await {
                     tracing::error!("Connect failed: {e}");
                     self.set_state(ConnectionState::Disconnected);
                 }
@@ -292,7 +297,11 @@ impl BleManager {
     }
 
     /// Perform the full connect + config handshake flow.
-    async fn do_connect(&mut self, device_id: String) -> Result<(), AppError> {
+    async fn do_connect(
+        &mut self,
+        device_id: String,
+        pin: Option<String>,
+    ) -> Result<(), AppError> {
         self.set_state(ConnectionState::Connecting);
         self.update_status(|s| {
             s.device_id = Some(device_id.clone());
@@ -310,6 +319,11 @@ impl BleManager {
                     .ok_or_else(|| AppError::DeviceNotFound(device_id.clone()))?
             }
         };
+
+        // Ensure the device is paired/trusted in BlueZ before btleplug opens
+        // GATT. Without a bond, Meshtastic firmware rejects the CCCD write on
+        // FromNum and our subscribe call hangs until timeout. No-op on macOS.
+        pairing::ensure_paired(&device_id, pin).await?;
 
         // Connect to the peripheral.
         peripheral
@@ -355,28 +369,33 @@ impl BleManager {
             s.device_name = device_name.clone();
         });
 
-        // Store connection context.
-        self.connection = Some(ConnectionContext {
-            peripheral: peripheral.clone(),
-            device_id: device_id.clone(),
-            device_name,
-            toradio_char: toradio_char.clone(),
-            fromradio_char: fromradio_char.clone(),
-            _fromnum_char: fromnum_char.clone(),
-        });
-
         // Subscribe to FromNum notifications BEFORE the handshake. Meshtastic
         // firmware only starts servicing GATT ops after a client has enabled
         // notifications on FromNum — writes to ToRadio are silently dropped
         // until then, which causes the want_config write to time out.
         self.set_state(ConnectionState::Connecting);
-        peripheral
-            .subscribe(&fromnum_char)
-            .await
-            .map_err(|e| AppError::Ble(format!("subscribe FromNum: {e}")))?;
+        if let Err(e) = peripheral.subscribe(&fromnum_char).await {
+            let _ = peripheral.disconnect().await;
+            return Err(AppError::Ble(format!("subscribe FromNum: {e}")));
+        }
 
-        self.run_config_handshake(&peripheral, &toradio_char, &fromradio_char)
-            .await?;
+        if let Err(e) = self
+            .run_config_handshake(&peripheral, &toradio_char, &fromradio_char)
+            .await
+        {
+            let _ = peripheral.disconnect().await;
+            return Err(e);
+        }
+
+        // Record the connection only after a successful handshake so a mid-flow
+        // failure doesn't leave `self.connection` populated and block retries.
+        self.connection = Some(ConnectionContext {
+            peripheral: peripheral.clone(),
+            device_id: device_id.clone(),
+            toradio_char,
+            fromradio_char,
+            _fromnum_char: fromnum_char,
+        });
 
         self.set_state(ConnectionState::Connected);
         self.update_status(|s| {

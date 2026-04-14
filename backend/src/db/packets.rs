@@ -51,7 +51,6 @@ pub async fn get_packet_distribution(
 ) -> AppResult<Vec<PacketBucket>> {
     let from_str = from.unwrap_or("1970-01-01T00:00:00Z");
     let to_str = to.unwrap_or("9999-12-31T23:59:59Z");
-    let bucket_seconds = bucket_minutes * 60;
 
     // Use strftime to bucket timestamps, grouping by portnum
     let rows = sqlx::query_as::<_, BucketRow>(

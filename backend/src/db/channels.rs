@@ -13,10 +13,6 @@ use crate::error::AppResult;
 pub struct ChannelConfig {
     pub idx: i64,
     pub name: Option<String>,
-    pub role: String,
-    pub psk_set: bool,
-    pub uplink_enabled: bool,
-    pub downlink_enabled: bool,
 }
 
 pub async fn upsert_channel(
@@ -55,7 +51,7 @@ pub async fn upsert_channel(
 /// Return all channels whose role is not 'disabled'.
 pub async fn list_active(pool: &SqlitePool) -> AppResult<Vec<ChannelConfig>> {
     let rows = sqlx::query_as::<_, ChannelConfig>(
-        "SELECT idx, name, role, psk_set, uplink_enabled, downlink_enabled
+        "SELECT idx, name
          FROM channels
          WHERE role != 'disabled'
          ORDER BY idx",

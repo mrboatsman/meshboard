@@ -154,6 +154,7 @@ pub async fn connect_device(
         .ble_command_tx
         .send(BleCommand::Connect {
             device_id: req.device_address,
+            pin: req.pin,
         })
         .await
         .map_err(|_| AppError::Ble("transport manager not running".into()))?;

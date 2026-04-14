@@ -136,7 +136,7 @@ impl TcpManager {
                 // code path still works.
                 let _ = reply.send(Ok(Vec::<DiscoveredDevice>::new()));
             }
-            BleCommand::Connect { device_id } => {
+            BleCommand::Connect { device_id, pin: _ } => {
                 if let Some(target) = parse_host_port(&device_id) {
                     self.target = Some(target);
                     self.suppress_reconnect = false;
@@ -204,7 +204,7 @@ impl TcpManager {
                         BleCommand::Scan { reply } => {
                             let _ = reply.send(Ok(Vec::<DiscoveredDevice>::new()));
                         }
-                        BleCommand::Connect { device_id } => {
+                        BleCommand::Connect { device_id, pin: _ } => {
                             if let Some(target) = parse_host_port(&device_id) {
                                 if Some(target.clone()) != self.target {
                                     self.target = Some(target);

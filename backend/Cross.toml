@@ -29,3 +29,37 @@ passthrough = [
     "PKG_CONFIG_SYSROOT_DIR_arm_unknown_linux_gnueabihf",
     "CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS",
 ]
+
+# Linux x86_64: pin the `:main` image (Ubuntu-based) — the default CentOS 7
+# image ships glibc 2.17, too old for modern rustc build scripts which
+# require ≥ glibc 2.30. Binaries produced here need glibc ≥ 2.35 at runtime.
+[target.x86_64-unknown-linux-gnu]
+image = "ghcr.io/cross-rs/x86_64-unknown-linux-gnu:main"
+pre-build = [
+    "set -eux",
+    "apt-get update",
+    "apt-get install --assume-yes libdbus-1-dev libsystemd-dev pkg-config",
+]
+
+[target.x86_64-unknown-linux-gnu.env]
+passthrough = ["PKG_CONFIG_ALLOW_CROSS"]
+
+# Linux i686 (legacy 32-bit x86): pin `:main` for the same glibc reason as
+# x86_64, then enable i386 multiarch so btleplug's libdbus-sys can link.
+[target.i686-unknown-linux-gnu]
+image = "ghcr.io/cross-rs/i686-unknown-linux-gnu:main"
+pre-build = [
+    "set -eux",
+    "dpkg --add-architecture i386",
+    "apt-get update",
+    "apt-get install --assume-yes libdbus-1-dev:i386 libsystemd-dev:i386 pkg-config",
+]
+
+[target.i686-unknown-linux-gnu.env]
+passthrough = [
+    "PKG_CONFIG_ALLOW_CROSS",
+    "PKG_CONFIG_PATH_i686_unknown_linux_gnu",
+    "PKG_CONFIG_LIBDIR_i686_unknown_linux_gnu",
+    "PKG_CONFIG_SYSROOT_DIR_i686_unknown_linux_gnu",
+    "CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+]

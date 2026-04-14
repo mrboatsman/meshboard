@@ -30,7 +30,6 @@ struct LinkRow {
 /// Source of a link observation.
 pub const SOURCE_NEIGHBORINFO: &str = "neighborinfo";
 pub const SOURCE_RX: &str = "rx";
-pub const SOURCE_TRACEROUTE: &str = "traceroute";
 
 /// Insert a single link quality observation.
 pub async fn insert_link(

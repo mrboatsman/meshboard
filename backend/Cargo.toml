@@ -25,8 +25,16 @@ futures = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
 mime_guess = "2"
 rust-embed = { version = "8", optional = true }
-pmtiles = { version = "0.21", features = ["http-async", "reqwest-rustls", "write"] }
+pmtiles = { version = "0.21", default-features = false, features = ["http-async", "reqwest-native-tls", "write"] }
+# Force reqwest's native-tls backend to vendor OpenSSL rather than link against
+# the system's — sidesteps multiarch header/lib issues when cross-compiling for
+# armhf/i686 and keeps the release binary self-contained.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls-vendored"] }
 bytes = "1"
+
+# Linux-only: bluer drives BlueZ pairing (btleplug doesn't expose pairing).
+[target.'cfg(target_os = "linux")'.dependencies]
+bluer = { version = "0.17", features = ["bluetoothd"] }
 
 [features]
 # When enabled, the built SvelteKit app (frontend/build) is embedded into the

@@ -64,7 +64,7 @@ impl TracerouteScheduler {
     }
 
     /// Run the auto-traceroute loop. Spawned as a tokio task.
-    pub async fn run(mut self) {
+    pub async fn run(self) {
         tracing::info!(
             "Auto-traceroute scheduler started (cycle every {}s, {}s between nodes, up to {} nodes/cycle)",
             self.cycle_interval.as_secs(),
