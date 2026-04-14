@@ -24,6 +24,9 @@
 	"dependencies": {
 		"@sveltejs/adapter-static": "^3.0.10",
 		"d3": "^7.9.0",
+		"maplibre-gl": "^5.23.0",
+		"pmtiles": "^4.4.1",
+		"protomaps-themes-base": "^4.5.0",
 		"uplot": "^1.6.32"
 	}
 }

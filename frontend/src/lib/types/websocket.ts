@@ -1,4 +1,4 @@
-import type { Node, Message, TelemetryPoint, DeviceStatus } from './mesh';
+import type { Node, Message, TelemetryPoint, DeviceStatus, Position } from './mesh';
 
 export interface TracerouteEvent {
   id: number;
@@ -16,4 +16,9 @@ export type WsEvent =
   | { type: 'telemetry'; data: TelemetryPoint }
   | { type: 'node_update'; data: Node }
   | { type: 'connection_status'; data: DeviceStatus }
-  | { type: 'new_traceroute'; data: TracerouteEvent };
+  | { type: 'new_traceroute'; data: TracerouteEvent }
+  | { type: 'position_update'; data: Position }
+  | {
+      type: 'tile_download_progress';
+      data: { phase: string; done: number; total: number; message: string | null };
+    };

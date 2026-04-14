@@ -47,6 +47,20 @@ export interface DeviceStatus {
   reconnect_attempts: number;
 }
 
+export interface Position {
+  id: number;
+  node_num: number;
+  timestamp: string; // ISO 8601
+  server_time: string; // ISO 8601
+  latitude: number;
+  longitude: number;
+  altitude: number | null;
+  ground_speed: number | null;
+  ground_track: number | null;
+  precision_bits: number | null;
+  via_mqtt: boolean;
+}
+
 export interface ChannelInfo {
   index: number;
   name: string;

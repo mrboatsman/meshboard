@@ -4,6 +4,7 @@
   import { formatNodeId, formatTimestamp, formatDate } from '$lib/utils/format';
   import type { Node, Message, TelemetryPoint } from '$lib/types/mesh';
   import NodeTraceroutes from '$lib/components/network/NodeTraceroutes.svelte';
+  import TracerouteGeoMap from '$lib/components/network/TracerouteGeoMap.svelte';
   import TelemetryChart from '$lib/components/telemetry/TelemetryChart.svelte';
   import NodeLink from '$lib/components/shared/NodeLink.svelte';
 
@@ -21,6 +22,8 @@
   let links = $state<LinkEntry[]>([]);
   let traceroutes = $state<Traceroute[]>([]);
   let selectedTraceroute = $state<Traceroute | null>(null);
+  let topologyView = $state<'graph' | 'geo'>('graph');
+
 
   interface LinkEntry {
     from_node: number;
@@ -272,13 +275,41 @@
       <div class="split-pane split-graph">
         <div class="split-header">
           <h2>TRACEROUTE TOPOLOGY</h2>
-          {#if selectedTraceroute}
-            <button class="reset-btn" onclick={() => (selectedTraceroute = null)}>
-              SHOW LATEST ×
+          <div class="view-switch">
+            <button
+              class="view-btn"
+              class:active={topologyView === 'graph'}
+              onclick={() => (topologyView = 'graph')}
+            >
+              GRAPH
             </button>
-          {/if}
+            <button
+              class="view-btn"
+              class:active={topologyView === 'geo'}
+              onclick={() => (topologyView = 'geo')}
+            >
+              GEO MAP
+            </button>
+            {#if selectedTraceroute}
+              <button class="reset-btn" onclick={() => (selectedTraceroute = null)}>
+                SHOW LATEST ×
+              </button>
+            {/if}
+          </div>
         </div>
-        <NodeTraceroutes {nodeNum} override={selectedTraceroute} />
+        {#if topologyView === 'graph'}
+          <NodeTraceroutes {nodeNum} override={selectedTraceroute} />
+        {:else}
+          <div class="geo-wrap">
+            <TracerouteGeoMap traceroute={selectedTraceroute ?? traceroutes[0] ?? null} />
+          </div>
+          <p class="geo-caveat">
+            // POSITIONS ARE APPROXIMATE — EACH NODE IS PLACED AT ITS NEAREST-IN-TIME
+            POSITION REPORT, WHICH MAY PREDATE THE TRACEROUTE BY HOURS OR DAYS.
+            NODES WITHOUT ANY POSITION HISTORY ARE PLACED BETWEEN THEIR NEIGHBOURS
+            IN THE ROUTE AND MARKED AS UNKNOWN (◌).
+          </p>
+        {/if}
       </div>
       <div class="split-pane split-table">
         <h2>TRACEROUTE RELATIONS</h2>
@@ -649,6 +680,43 @@
 
   .reset-btn:hover {
     background: var(--surface-container-highest);
+  }
+
+  .view-switch {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .view-btn {
+    font-family: var(--font-headline);
+    font-size: 10px;
+    letter-spacing: 0.75px;
+    padding: var(--space-2) var(--space-3);
+    background: transparent;
+    color: var(--on-surface-variant);
+    border: 1px solid color-mix(in srgb, var(--outline-variant) 25%, transparent);
+    cursor: pointer;
+    transition: color 0.15s, border-color 0.15s;
+  }
+  .view-btn:hover { color: var(--on-surface); }
+  .view-btn.active {
+    color: var(--primary-fixed-dim);
+    border-color: var(--primary-fixed-dim);
+  }
+
+  .geo-wrap {
+    width: 100%;
+    height: 520px;
+    background: var(--surface-container);
+  }
+
+  .geo-caveat {
+    margin-top: var(--space-3);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--on-surface-variant);
+    opacity: 0.75;
   }
 
   .table-scroll {

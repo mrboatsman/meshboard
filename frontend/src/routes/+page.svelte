@@ -6,10 +6,35 @@
   import TrafficTable from '$lib/components/dashboard/TrafficTable.svelte';
   import NodeCalendar from '$lib/components/dashboard/NodeCalendar.svelte';
   import Button from '$lib/components/shared/Button.svelte';
+  import { onMount, onDestroy } from 'svelte';
 
   const mesh = getMesh();
 
-  let timeRange = $state('24H');
+  let packetActivity = $state<{ last_seen: string | null; packets_last_hour: number }>(
+    { last_seen: null, packets_last_hour: 0 },
+  );
+
+  async function loadPacketActivity() {
+    try {
+      const res = await fetch('/api/packets/activity');
+      if (!res.ok) return;
+      const { data } = await res.json();
+      packetActivity = data;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  let activityPoll: ReturnType<typeof setInterval> | null = null;
+  onMount(() => {
+    loadPacketActivity();
+    activityPoll = setInterval(loadPacketActivity, 30_000);
+  });
+  onDestroy(() => {
+    if (activityPoll !== null) clearInterval(activityPoll);
+  });
+
+  let timeRange = $state<'1H' | '24H' | '7D'>('24H');
   let showCalendar = $state(false);
 
   // Derive metrics from real telemetry data
@@ -59,7 +84,10 @@
       </p>
     </div>
     <div class="header-right">
-      <Button variant="secondary" onclick={() => timeRange = timeRange === '24H' ? '1H' : '24H'}>
+      <Button
+        variant="secondary"
+        onclick={() => (timeRange = timeRange === '24H' ? '1H' : timeRange === '1H' ? '7D' : '24H')}
+      >
         TIME: {timeRange}
       </Button>
     </div>
@@ -67,13 +95,19 @@
 
   <div class="main-grid">
     <div class="chart-section">
-      <SignalChart currentRssi={latestSignal.rssi} currentSnr={latestSignal.snr} />
+      <SignalChart
+        currentRssi={latestSignal.rssi}
+        currentSnr={latestSignal.snr}
+        {timeRange}
+      />
     </div>
     <div class="gauge-section">
       <NodeGauge
         count={mesh.nodeCount}
         capacity={Math.max(mesh.nodeCount * 2, 50)}
         onclick={() => showCalendar = !showCalendar}
+        lastSeen={packetActivity.last_seen}
+        packetsLastHour={packetActivity.packets_last_hour}
       />
     </div>
   </div>

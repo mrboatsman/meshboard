@@ -7,6 +7,7 @@
   import { ChatState } from '$lib/stores/chat.svelte';
   import { TelemetryState } from '$lib/stores/telemetry.svelte';
   import { ConnectionStore } from '$lib/stores/connection.svelte';
+  import { MapState } from '$lib/stores/map.svelte';
 
   let { children } = $props();
 
@@ -21,21 +22,46 @@
   const chat = new ChatState(mesh);
   const telemetry = new TelemetryState(mesh);
   const connection = new ConnectionStore();
+  const mapState = new MapState();
 
-  ws.on('new_message', (data) => mesh.handleMessage(data as any));
-  ws.on('node_update', (data) => mesh.handleNodeUpdate(data as any));
-  ws.on('telemetry', (data) => mesh.handleTelemetry(data as any));
+  ws.on('new_message', (data) => {
+    const m = data as any;
+    mesh.handleMessage(m);
+    mapState.pulse(m.from_node);
+  });
+  ws.on('node_update', (data) => {
+    const n = data as any;
+    mesh.handleNodeUpdate(n);
+    mapState.pulse(n.node_num);
+  });
+  ws.on('telemetry', (data) => {
+    const t = data as any;
+    mesh.handleTelemetry(t);
+    mapState.pulse(t.node_num);
+  });
   ws.on('connection_status', (data) => connection.update(data as any));
+  ws.on('position_update', (data) => {
+    const p = data as any;
+    mapState.handlePositionUpdate(p);
+    mapState.pulse(p.node_num);
+  });
+  ws.on('new_traceroute', (data) => {
+    const t = data as any;
+    mapState.handleNewTraceroute(t);
+    mapState.pulse(t.from_node);
+  });
 
   setContext('ws', ws);
   setContext('mesh', mesh);
   setContext('chat', chat);
   setContext('telemetry', telemetry);
   setContext('connection', connection);
+  setContext('map', mapState);
 
   onMount(() => {
     ws.connect();
     mesh.loadInitialData();
+    mapState.loadLatest();
     connection.fetchStatus();
   });
   onDestroy(() => ws.destroy());

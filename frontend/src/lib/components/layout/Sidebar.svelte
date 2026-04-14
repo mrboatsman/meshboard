@@ -6,6 +6,7 @@
     { label: 'DASHBOARD', icon: 'dashboard', href: '/' },
     { label: 'TELEMETRY', icon: 'chart', href: '/telemetry' },
     { label: 'NETWORK', icon: 'network', href: '/network' },
+    { label: 'MAP', icon: 'map', href: '/map' },
     { label: 'CHAT', icon: 'message', href: '/chat' },
     { label: 'SETTINGS', icon: 'settings', href: '/settings' },
   ] as const;

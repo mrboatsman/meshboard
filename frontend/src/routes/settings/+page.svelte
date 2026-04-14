@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { getConnection } from '$lib/stores/context';
+  import { getConnection, getMap, getWs } from '$lib/stores/context';
   import Button from '$lib/components/shared/Button.svelte';
 
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
 
   const API_BASE = '';
   const connection = getConnection();
+  const mapState = getMap();
+  const ws = getWs();
 
   let pin = $state('');
   let selectedDeviceId = $state<string | null>(null);
@@ -192,6 +194,202 @@
   const selectedDevice = $derived(
     connection.devices.find(d => d.id === selectedDeviceId)
   );
+
+  // --- Basemap (PMTiles) settings ---
+
+  interface TileStatus {
+    present: boolean;
+    path: string;
+    size_bytes: number | null;
+    source_url: string | null;
+    bbox: [number, number, number, number] | null;
+    max_zoom: number | null;
+    downloaded_at: string | null;
+    job_active: boolean;
+  }
+
+  interface TileProgress {
+    phase: string;
+    done: number;
+    total: number;
+    message: string | null;
+  }
+
+  let tileStatus = $state<TileStatus | null>(null);
+  let tileProgress = $state<TileProgress | null>(null);
+  let tileError = $state<string | null>(null);
+
+  // Defaults — operator fills this in. Protomaps daily build URLs look like
+  // `https://build.protomaps.com/YYYYMMDD.pmtiles`.
+  let tileSourceUrl = $state('');
+  let tileMinLon = $state(10.0);
+  let tileMinLat = $state(55.0);
+  let tileMaxLon = $state(20.0);
+  let tileMaxLat = $state(65.0);
+  let tileMaxZoom = $state(12);
+
+  function fmtBytes(n: number | null): string {
+    if (n == null) return '—';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MiB`;
+    return `${(n / 1024 / 1024 / 1024).toFixed(2)} GiB`;
+  }
+
+  async function loadTileStatus() {
+    try {
+      const res = await fetch(`${API_BASE}/api/map/tiles/status`);
+      if (!res.ok) return;
+      const { data } = (await res.json()) as { data: TileStatus };
+      tileStatus = data;
+      if (data.source_url) tileSourceUrl = data.source_url;
+      if (data.bbox) {
+        tileMinLon = data.bbox[0];
+        tileMinLat = data.bbox[1];
+        tileMaxLon = data.bbox[2];
+        tileMaxLat = data.bbox[3];
+      }
+      if (data.max_zoom != null) tileMaxZoom = data.max_zoom;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** Snap the bbox inputs to the bounding box of all known node positions. */
+  function useBboxFromNodes() {
+    const pts = mapState.positionsList;
+    if (pts.length === 0) {
+      tileError = 'No known node positions yet.';
+      return;
+    }
+    const lons = pts.map((p) => p.longitude);
+    const lats = pts.map((p) => p.latitude);
+    const padLon = 0.2;
+    const padLat = 0.2;
+    tileMinLon = Math.min(...lons) - padLon;
+    tileMaxLon = Math.max(...lons) + padLon;
+    tileMinLat = Math.min(...lats) - padLat;
+    tileMaxLat = Math.max(...lats) + padLat;
+    tileError = null;
+  }
+
+  async function startTileDownload() {
+    tileError = null;
+    if (!tileSourceUrl.trim()) {
+      tileError = 'Source URL is required.';
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/api/map/tiles/download`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source_url: tileSourceUrl.trim(),
+          bbox: [tileMinLon, tileMinLat, tileMaxLon, tileMaxLat],
+          max_zoom: tileMaxZoom,
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        tileError = body.error ?? `HTTP ${res.status}`;
+        return;
+      }
+      await loadTileStatus();
+    } catch (e) {
+      tileError = `${e}`;
+    }
+  }
+
+  async function cancelTileDownload() {
+    try {
+      await fetch(`${API_BASE}/api/map/tiles/cancel`, { method: 'POST' });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  let uploadFile = $state<File | null>(null);
+  let uploading = $state(false);
+  let uploadPct = $state(0);
+
+  function onFilePick(e: Event) {
+    const input = e.target as HTMLInputElement;
+    uploadFile = input.files?.[0] ?? null;
+  }
+
+  async function uploadBasemap() {
+    if (!uploadFile) return;
+    tileError = null;
+    uploading = true;
+    uploadPct = 0;
+    try {
+      // Use XHR for upload-progress reporting; fetch() doesn't expose it.
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `${API_BASE}/api/map/tiles/upload`);
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) uploadPct = Math.round((ev.loaded / ev.total) * 100);
+        };
+        xhr.onload = () =>
+          xhr.status >= 200 && xhr.status < 300
+            ? resolve()
+            : reject(new Error(`HTTP ${xhr.status}: ${xhr.responseText}`));
+        xhr.onerror = () => reject(new Error('upload failed'));
+        xhr.send(uploadFile);
+      });
+      uploadFile = null;
+      await loadTileStatus();
+    } catch (e) {
+      tileError = `${e}`;
+    } finally {
+      uploading = false;
+    }
+  }
+
+  const progressPct = $derived(
+    tileProgress && tileProgress.total > 0
+      ? Math.round((tileProgress.done / tileProgress.total) * 100)
+      : 0,
+  );
+
+  /** pmtiles CLI one-liner that mirrors the form's current bbox + zoom — so the
+   *  operator can run the same extraction on a 64-bit host, then upload the
+   *  resulting file. */
+  const extractCommand = $derived(() => {
+    const url = tileSourceUrl.trim() || 'https://build.protomaps.com/YYYYMMDD.pmtiles';
+    const bbox = `${tileMinLon},${tileMinLat},${tileMaxLon},${tileMaxLat}`;
+    return `pmtiles extract '${url}' basemap.pmtiles --bbox=${bbox} --maxzoom=${tileMaxZoom}`;
+  });
+
+  let cmdCopied = $state(false);
+  async function copyExtractCommand() {
+    try {
+      await navigator.clipboard.writeText(extractCommand());
+      cmdCopied = true;
+      setTimeout(() => (cmdCopied = false), 2000);
+    } catch {
+      /* clipboard denied */
+    }
+  }
+
+  // Live progress via WS
+  const unsubscribeTileProgress = ws.on('tile_download_progress', (data) => {
+    tileProgress = data as TileProgress;
+    if (tileProgress.phase === 'done' || tileProgress.phase === 'cancelled') {
+      loadTileStatus();
+    } else if (tileProgress.phase === 'error') {
+      tileError = tileProgress.message ?? 'Tile download failed.';
+      loadTileStatus();
+    }
+  });
+
+  onMount(() => {
+    loadTileStatus();
+  });
+  onDestroy(() => {
+    unsubscribeTileProgress();
+  });
 </script>
 
 <div class="page">
@@ -583,6 +781,158 @@
     {/if}
   </section>
 
+  <!-- Offline Basemap (PMTiles) -->
+  <section class="card">
+    <div class="card-header">
+      <h2 class="text-label-lg">OFFLINE BASEMAP</h2>
+      <div class="status-row">
+        <span class="status-dot" class:connected={tileStatus?.present}></span>
+        <span class="text-body-sm status-label">
+          {tileStatus?.present ? 'INSTALLED' : 'NOT INSTALLED'}
+        </span>
+      </div>
+    </div>
+
+    <p class="text-body-sm hint">
+      Downloads a vector basemap for the chosen bounding box from a source PMTiles
+      URL (e.g. Protomaps daily build). The subset is saved locally so the map
+      works without internet.
+    </p>
+
+    {#if tileStatus}
+      <div class="info-row">
+        <span class="text-label-sm">FILE</span>
+        <span class="text-mono value id-text">{tileStatus.path}</span>
+      </div>
+      <div class="info-row">
+        <span class="text-label-sm">SIZE</span>
+        <span class="text-mono value">{fmtBytes(tileStatus.size_bytes)}</span>
+      </div>
+      {#if tileStatus.bbox}
+        <div class="info-row">
+          <span class="text-label-sm">BBOX</span>
+          <span class="text-mono value">
+            {tileStatus.bbox.map((v) => v.toFixed(3)).join(', ')}
+          </span>
+        </div>
+      {/if}
+      {#if tileStatus.downloaded_at}
+        <div class="info-row">
+          <span class="text-label-sm">UPDATED</span>
+          <span class="text-mono value">{new Date(tileStatus.downloaded_at).toLocaleString()}</span>
+        </div>
+      {/if}
+    {/if}
+
+    <div class="irc-form">
+      <div class="field-row wide">
+        <label class="text-label-sm" for="tile-url">SOURCE URL</label>
+        <input
+          id="tile-url"
+          type="url"
+          class="text-input text-mono"
+          placeholder="https://build.protomaps.com/YYYYMMDD.pmtiles"
+          bind:value={tileSourceUrl}
+          disabled={tileStatus?.job_active}
+        />
+      </div>
+
+      <div class="bbox-grid">
+        <label class="text-label-sm" for="bbox-min-lat">MIN LAT</label>
+        <input id="bbox-min-lat" type="number" step="0.001" class="text-mono bbox-input" bind:value={tileMinLat} disabled={tileStatus?.job_active} />
+        <label class="text-label-sm" for="bbox-min-lon">MIN LON</label>
+        <input id="bbox-min-lon" type="number" step="0.001" class="text-mono bbox-input" bind:value={tileMinLon} disabled={tileStatus?.job_active} />
+        <label class="text-label-sm" for="bbox-max-lat">MAX LAT</label>
+        <input id="bbox-max-lat" type="number" step="0.001" class="text-mono bbox-input" bind:value={tileMaxLat} disabled={tileStatus?.job_active} />
+        <label class="text-label-sm" for="bbox-max-lon">MAX LON</label>
+        <input id="bbox-max-lon" type="number" step="0.001" class="text-mono bbox-input" bind:value={tileMaxLon} disabled={tileStatus?.job_active} />
+      </div>
+
+      <div class="field-row">
+        <label class="text-label-sm" for="tile-zoom">MAX ZOOM</label>
+        <input
+          id="tile-zoom"
+          type="number"
+          min="0"
+          max="16"
+          class="port-input text-mono"
+          bind:value={tileMaxZoom}
+          disabled={tileStatus?.job_active}
+        />
+      </div>
+
+      <div class="irc-actions">
+        {#if tileStatus?.job_active}
+          <Button variant="secondary" onclick={cancelTileDownload}>CANCEL</Button>
+        {:else}
+          <Button variant="primary" onclick={startTileDownload}>DOWNLOAD</Button>
+          <Button variant="secondary" onclick={useBboxFromNodes}>USE NODE BBOX</Button>
+        {/if}
+      </div>
+
+      {#if tileProgress && tileStatus?.job_active}
+        <div class="progress">
+          <div class="progress-bar">
+            <div class="progress-fill" style="width: {progressPct}%"></div>
+          </div>
+          <span class="text-mono progress-label">
+            {tileProgress.phase.toUpperCase()} · {tileProgress.done} / {tileProgress.total} ({progressPct}%)
+          </span>
+        </div>
+      {/if}
+
+      {#if tileError}
+        <div class="irc-error text-body-sm">{tileError}</div>
+      {/if}
+    </div>
+
+    <div class="subsection">
+      <div class="subsection-header">
+        <span class="text-label-sm">OR UPLOAD A PRE-BUILT FILE</span>
+      </div>
+      <p class="text-body-sm hint">
+        Useful when the host can't address huge source archives (32-bit ARM).
+        Build <code class="text-mono">basemap.pmtiles</code> on your laptop, then
+        upload it here — the backend just writes the bytes to disk.
+      </p>
+
+      <p class="text-body-sm hint">
+        Install the pmtiles CLI (<code class="text-mono">brew install protomaps/tap/pmtiles</code>
+        or <a href="https://github.com/protomaps/go-pmtiles/releases">binaries</a>),
+        run this on your laptop with the bbox/zoom above, then upload:
+      </p>
+      <div class="cmd-box">
+        <code class="text-mono cmd-text">{extractCommand()}</code>
+        <Button variant="secondary" onclick={copyExtractCommand}>
+          {cmdCopied ? 'COPIED' : 'COPY'}
+        </Button>
+      </div>
+      <div class="irc-form">
+        <input
+          type="file"
+          accept=".pmtiles,application/octet-stream"
+          onchange={onFilePick}
+          disabled={uploading}
+        />
+        <div class="irc-actions">
+          <Button variant="primary" onclick={uploadBasemap} disabled={!uploadFile || uploading}>
+            {uploading ? `UPLOADING ${uploadPct}%` : 'UPLOAD'}
+          </Button>
+          {#if uploadFile}
+            <span class="text-mono hint">
+              {uploadFile.name} · {fmtBytes(uploadFile.size)}
+            </span>
+          {/if}
+        </div>
+        {#if uploading}
+          <div class="progress">
+            <div class="progress-bar"><div class="progress-fill" style="width: {uploadPct}%"></div></div>
+          </div>
+        {/if}
+      </div>
+    </div>
+  </section>
+
   {#if connection.error}
     <div class="error-bar">
       <span class="text-body-sm">{connection.error}</span>
@@ -904,5 +1254,77 @@
   .connect-cmd {
     color: var(--primary-container);
     font-size: 13px;
+  }
+
+  .field-row.wide { flex-direction: column; align-items: stretch; gap: var(--space-2); }
+
+  .text-input {
+    background: var(--surface-container-lowest);
+    border: 1px solid color-mix(in srgb, var(--outline-variant) 20%, transparent);
+    color: var(--on-surface);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    padding: var(--space-2) var(--space-3);
+    outline: none;
+  }
+  .text-input:focus { border-color: var(--primary-container); }
+  .text-input:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .bbox-grid {
+    display: grid;
+    grid-template-columns: 80px 1fr 80px 1fr;
+    gap: var(--space-2) var(--space-3);
+    align-items: center;
+  }
+  .bbox-grid .text-label-sm { color: var(--on-surface-variant); }
+  .bbox-input {
+    background: var(--surface-container-lowest);
+    border: 1px solid color-mix(in srgb, var(--outline-variant) 20%, transparent);
+    color: var(--on-surface);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    padding: var(--space-2) var(--space-3);
+    outline: none;
+    width: 100%;
+  }
+  .bbox-input:focus { border-color: var(--primary-container); }
+  .bbox-input:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .progress {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+  }
+  .progress-bar {
+    height: 6px;
+    background: var(--surface-container-lowest);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    background: var(--primary-container);
+    transition: width 0.2s;
+  }
+  .progress-label {
+    color: var(--on-surface-variant);
+    font-size: 11px;
+    letter-spacing: 1px;
+  }
+
+  .cmd-box {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    background: var(--surface-container-lowest);
+    overflow: hidden;
+  }
+  .cmd-text {
+    flex: 1;
+    font-size: 12px;
+    color: var(--primary-container);
+    white-space: nowrap;
+    overflow-x: auto;
   }
 </style>

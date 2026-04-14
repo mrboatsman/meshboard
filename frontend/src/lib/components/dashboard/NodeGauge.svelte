@@ -4,9 +4,47 @@
     capacity?: number;
     label?: string;
     onclick?: () => void;
+    /** ISO timestamp of the most recent packet — empty = "NEVER". */
+    lastSeen?: string | null;
+    /** Packets received in the trailing 60 minutes. */
+    packetsLastHour?: number;
   }
 
-  let { count = 0, capacity = 100, label = 'NODES ONLINE', onclick }: Props = $props();
+  let {
+    count = 0,
+    capacity = 100,
+    label = 'NODES ONLINE',
+    onclick,
+    lastSeen = null,
+    packetsLastHour = 0,
+  }: Props = $props();
+
+  function fmtAgo(iso: string | null): string {
+    if (!iso) return 'NEVER';
+    const t = new Date(iso).getTime();
+    if (!Number.isFinite(t)) return 'NEVER';
+    const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+    if (sec < 60) return `${sec}s AGO`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m AGO`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}h AGO`;
+    const d = Math.floor(hr / 24);
+    return `${d}d AGO`;
+  }
+
+  function fmtRate(perHour: number): string {
+    if (perHour < 1000) return `${perHour}/h`;
+    return `${(perHour / 1000).toFixed(1)}k/h`;
+  }
+
+  // Tick every 10s so "X min ago" stays current without needing a refetch.
+  let now = $state(Date.now());
+  $effect(() => {
+    const id = setInterval(() => (now = Date.now()), 10_000);
+    return () => clearInterval(id);
+  });
+  const agoLabel = $derived((() => { void now; return fmtAgo(lastSeen); })());
 
   const radius = 70;
   const strokeWidth = 8;
@@ -51,11 +89,11 @@
   <span class="gauge-label text-label-sm">{label}</span>
   <div class="gauge-stats">
     <div class="stat">
-      <span class="stat-value text-mono">24 ago</span>
+      <span class="stat-value text-mono">{agoLabel}</span>
       <span class="stat-label text-label-sm">LAST SEEN</span>
     </div>
     <div class="stat">
-      <span class="stat-value text-mono">1.2k/h</span>
+      <span class="stat-value text-mono">{fmtRate(packetsLastHour)}</span>
       <span class="stat-label text-label-sm">PKT RATE</span>
     </div>
   </div>
