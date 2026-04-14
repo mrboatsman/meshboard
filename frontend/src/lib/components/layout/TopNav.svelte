@@ -15,9 +15,6 @@
 
   const mesh = getMesh();
 
-  const tabs = ['SENSORS', 'NODES', 'HEALTH'] as const;
-  let activeTab = $state<string>('SENSORS');
-
   let query = $state('');
   let activeIndex = $state(0);
   let containerEl: HTMLDivElement | undefined = $state();
@@ -99,16 +96,7 @@
 <svelte:window onclick={handleWindowClick} />
 
 <header class="topnav">
-  <div class="topnav-left">
-    <span class="topnav-title">MESHTASTIC OS</span>
-    <div class="topnav-tabs">
-      {#each tabs as tab}
-        <button class="tab" class:active={activeTab === tab} onclick={() => (activeTab = tab)}>
-          {tab}
-        </button>
-      {/each}
-    </div>
-  </div>
+  <div class="topnav-left"></div>
 
   <div class="topnav-center"></div>
 
@@ -159,52 +147,6 @@
     display: flex;
     align-items: center;
     gap: var(--space-6);
-  }
-
-  .topnav-title {
-    font-family: var(--font-headline);
-    font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 1.5px;
-    color: var(--on-surface);
-    white-space: nowrap;
-  }
-
-  .topnav-tabs {
-    display: flex;
-    gap: 0;
-  }
-
-  .tab {
-    font-family: var(--font-headline);
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0.5px;
-    color: var(--on-surface-variant);
-    background: none;
-    border: none;
-    padding: var(--space-2) var(--space-4);
-    cursor: pointer;
-    transition: color 0.15s;
-    position: relative;
-  }
-
-  .tab:hover {
-    color: var(--on-surface);
-  }
-
-  .tab.active {
-    color: var(--primary-fixed-dim);
-  }
-
-  .tab.active::after {
-    content: '';
-    position: absolute;
-    bottom: -2px;
-    left: var(--space-4);
-    right: var(--space-4);
-    height: 2px;
-    background: var(--primary-fixed-dim);
   }
 
   .topnav-center {

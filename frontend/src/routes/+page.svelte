@@ -14,6 +14,12 @@
     { last_seen: null, packets_last_hour: 0 },
   );
 
+  type NetFilter = 'all' | 'mesh' | 'mqtt';
+  let netFilter = $state<NetFilter>('all');
+  let onlineCounts = $state<{ all: number; mesh: number; mqtt: number }>(
+    { all: 0, mesh: 0, mqtt: 0 },
+  );
+
   async function loadPacketActivity() {
     try {
       const res = await fetch('/api/packets/activity');
@@ -25,10 +31,25 @@
     }
   }
 
+  async function loadOnlineCounts() {
+    try {
+      const res = await fetch('/api/nodes/online?window_secs=1800');
+      if (!res.ok) return;
+      const { data } = await res.json();
+      onlineCounts = data;
+    } catch {
+      /* ignore */
+    }
+  }
+
   let activityPoll: ReturnType<typeof setInterval> | null = null;
   onMount(() => {
     loadPacketActivity();
-    activityPoll = setInterval(loadPacketActivity, 30_000);
+    loadOnlineCounts();
+    activityPoll = setInterval(() => {
+      loadPacketActivity();
+      loadOnlineCounts();
+    }, 30_000);
   });
   onDestroy(() => {
     if (activityPoll !== null) clearInterval(activityPoll);
@@ -36,6 +57,8 @@
 
   let timeRange = $state<'1H' | '24H' | '7D'>('24H');
   let showCalendar = $state(false);
+
+  const onlineCount = $derived(onlineCounts[netFilter]);
 
   // Derive metrics from real telemetry data
   const latestChannelUtil = $derived.by(() => {
@@ -102,9 +125,26 @@
       />
     </div>
     <div class="gauge-section">
+      <div class="net-filter">
+        <button
+          class="filter-btn text-label-sm"
+          class:active={netFilter === 'all'}
+          onclick={() => (netFilter = 'all')}
+        >ALL</button>
+        <button
+          class="filter-btn text-label-sm mesh"
+          class:active={netFilter === 'mesh'}
+          onclick={() => (netFilter = 'mesh')}
+        >MESH</button>
+        <button
+          class="filter-btn text-label-sm mqtt"
+          class:active={netFilter === 'mqtt'}
+          onclick={() => (netFilter = 'mqtt')}
+        >MQTT</button>
+      </div>
       <NodeGauge
-        count={mesh.onlineCount}
-        capacity={Math.max(mesh.nodeCount, 50)}
+        count={onlineCount}
+        capacity={Math.max(onlineCounts.all, mesh.nodeCount, 50)}
         onclick={() => showCalendar = !showCalendar}
         lastSeen={packetActivity.last_seen}
         packetsLastHour={packetActivity.packets_last_hour}
@@ -113,7 +153,7 @@
   </div>
 
   {#if showCalendar}
-    <NodeCalendar />
+    <NodeCalendar filter={netFilter} />
   {/if}
 
   <div class="metrics-row">
@@ -173,6 +213,40 @@
 
   .gauge-section {
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .net-filter {
+    display: flex;
+    gap: 2px;
+  }
+
+  .filter-btn {
+    flex: 1;
+    padding: var(--space-1) var(--space-2);
+    background: var(--surface-container);
+    color: var(--on-surface-variant);
+    border: none;
+    cursor: pointer;
+    font-size: 10px;
+    letter-spacing: 0.5px;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .filter-btn:hover {
+    background: var(--surface-bright);
+  }
+
+  .filter-btn.active {
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+  }
+
+  .filter-btn.mqtt.active {
+    background: #a78bfa;
+    color: #1a1a2e;
   }
 
   .metrics-row {

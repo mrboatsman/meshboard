@@ -188,7 +188,8 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
-    min-height: 280px;
+    height: 100%;
+    min-height: 0;
     position: relative;
   }
   .chart-header {
@@ -219,7 +220,7 @@
   }
   .chart-area {
     flex: 1;
-    min-height: 200px;
+    min-height: 0;
     position: relative;
   }
   .chart-pending {

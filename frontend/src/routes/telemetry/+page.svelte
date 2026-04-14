@@ -2,12 +2,10 @@
   import { getTelemetry, getMesh } from '$lib/stores/context';
   import type { TelemetryPoint } from '$lib/types/mesh';
   import TelemetryCard from '$lib/components/telemetry/TelemetryCard.svelte';
-  import TimeRangeSelector from '$lib/components/telemetry/TimeRangeSelector.svelte';
   import TelemetryChart from '$lib/components/telemetry/TelemetryChart.svelte';
   import TelemetryTable from '$lib/components/telemetry/TelemetryTable.svelte';
   import ActivityTimeline from '$lib/components/telemetry/ActivityTimeline.svelte';
   import MetricDistribution from '$lib/components/telemetry/MetricDistribution.svelte';
-  import Button from '$lib/components/shared/Button.svelte';
 
   const telemetry = getTelemetry();
   const mesh = getMesh();
@@ -95,10 +93,6 @@
 <div class="page">
   <header class="header">
     <h1 class="text-headline-lg title">TELEMETRY_LOG_DETAIL</h1>
-    <TimeRangeSelector
-      selected={telemetry.timeRange}
-      onSelect={(r) => telemetry.setTimeRange(r as '1h' | '6h' | '12h' | '24h' | 'live')}
-    />
   </header>
 
   <!-- Node activity timeline -->

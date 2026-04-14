@@ -21,15 +21,7 @@ export class MeshState {
   configuredChannels = $state<ChannelInfo[]>([]);
   loaded = $state(false);
 
-  /** Nodes heard within the last 30 minutes (2× default telemetry interval). */
-  onlineNodes = $derived.by(() => {
-    const cutoff = Date.now() - 30 * 60 * 1000;
-    return [...this.nodes.values()].filter((n) => {
-      if (!n.last_heard) return false;
-      return new Date(n.last_heard).getTime() >= cutoff;
-    });
-  });
-  onlineCount = $derived(this.onlineNodes.length);
+  onlineNodes = $derived([...this.nodes.values()]);
   nodeCount = $derived(this.nodes.size);
   latestMessages = $derived(this.messages.slice(-100));
 

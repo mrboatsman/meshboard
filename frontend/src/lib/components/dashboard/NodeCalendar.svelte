@@ -1,9 +1,19 @@
 <script lang="ts">
   import { onMount } from 'svelte';
 
+  type Filter = 'all' | 'mesh' | 'mqtt';
+
+  interface Props {
+    filter?: Filter;
+  }
+
+  let { filter = 'all' }: Props = $props();
+
   interface DailyCount {
     date: string; // "YYYY-MM-DD"
-    count: number;
+    all: number;
+    mesh: number;
+    mqtt: number;
   }
 
   let data = $state<DailyCount[]>([]);
@@ -23,9 +33,9 @@
     }
   });
 
-  // Build a map of date -> count
-  const countMap = $derived(new Map(data.map(d => [d.date, d.count])));
-  const maxCount = $derived(Math.max(1, ...data.map(d => d.count)));
+  // Build a map of date -> count for the active filter
+  const countMap = $derived(new Map(data.map(d => [d.date, d[filter]])));
+  const maxCount = $derived(Math.max(1, ...data.map(d => d[filter])));
 
   // Generate calendar grid: last 365 days
   const CELL_SIZE = 13;
