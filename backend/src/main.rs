@@ -7,6 +7,7 @@ mod irc;
 mod models;
 mod outgoing;
 mod pipeline;
+mod tcp;
 mod tcp_proxy;
 mod tiles;
 mod traceroute_scheduler;
@@ -49,42 +50,57 @@ async fn main() {
     // Create broadcast channel for real-time events
     let (broadcast_tx, _) = broadcast::channel::<WsEvent>(256);
 
-    // Check for a persisted device from last connection (stored in DB settings table).
-    // If found, the BLE manager will auto-reconnect to it on startup.
-    // If not, it waits for the frontend to configure a device via the settings page.
-    let persisted_device = match db::settings::get_setting(&db, "ble_device_address").await {
-        Ok(Some(addr)) => {
-            tracing::info!("Found persisted device: {addr}");
-            Some(addr)
-        }
-        _ => {
-            tracing::info!("No persisted device — backend will wait for frontend configuration");
-            None
-        }
-    };
+    // Transport selection: `transport_mode` = "ble" (default) or "tcp". Only one
+    // manager runs at a time — matches the "one device" rule.
+    let transport_mode = db::settings::get_setting(&db, "transport_mode")
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "ble".into());
+    tracing::info!("Transport mode: {transport_mode}");
 
-    // Initialize BLE manager
     let (ble_command_tx, ble_packet_rx, ble_raw_from_radio_tx, ble_status_rx) =
-        match ble::BleManager::create().await {
-            Ok((manager, cmd_tx, pkt_rx, raw_tx, status_rx)) => {
-                tokio::spawn(manager.run(persisted_device));
-                (cmd_tx, pkt_rx, raw_tx, status_rx)
+        match transport_mode.as_str() {
+            "tcp" => {
+                let persisted_target = db::settings::get_setting(&db, "tcp_target")
+                    .await
+                    .ok()
+                    .flatten();
+                if let Some(t) = &persisted_target {
+                    tracing::info!("Persisted TCP target: {t}");
+                }
+                match tcp::TcpManager::create().await {
+                    Ok((manager, cmd_tx, pkt_rx, raw_tx, status_rx)) => {
+                        tokio::spawn(manager.run(persisted_target));
+                        (cmd_tx, pkt_rx, raw_tx, status_rx)
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to initialize TCP manager: {e}");
+                        dummy_transport_channels()
+                    }
+                }
             }
-            Err(e) => {
-                tracing::error!("Failed to initialize BLE manager: {e}");
-                tracing::warn!("Starting without BLE support — BLE commands will fail");
-                // Create dummy channels so the server can still start.
-                let (cmd_tx, _cmd_rx) = mpsc::channel(1);
-                let (_pkt_tx, pkt_rx) = mpsc::channel(1);
-                let (raw_tx, _) = broadcast::channel::<Vec<u8>>(1);
-                let (_status_tx, status_rx) = watch::channel(DeviceStatus {
-                    state: models::ConnectionState::Disconnected,
-                    device_id: None,
-                    device_name: None,
-                    connected_since: None,
-                    reconnect_attempts: 0,
-                });
-                (cmd_tx, pkt_rx, raw_tx, status_rx)
+            _ => {
+                let persisted_device = db::settings::get_setting(&db, "ble_device_address")
+                    .await
+                    .ok()
+                    .flatten();
+                if let Some(addr) = &persisted_device {
+                    tracing::info!("Persisted BLE device: {addr}");
+                }
+                match ble::BleManager::create().await {
+                    Ok((manager, cmd_tx, pkt_rx, raw_tx, status_rx)) => {
+                        tokio::spawn(manager.run(persisted_device));
+                        (cmd_tx, pkt_rx, raw_tx, status_rx)
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to initialize BLE manager: {e}");
+                        tracing::warn!(
+                            "Starting without transport — connect commands will fail"
+                        );
+                        dummy_transport_channels()
+                    }
+                }
             }
         };
 
@@ -208,6 +224,25 @@ async fn main() {
         .expect("Server error");
 }
 
+
+fn dummy_transport_channels() -> (
+    mpsc::Sender<BleCommand>,
+    mpsc::Receiver<meshtastic::protobufs::FromRadio>,
+    broadcast::Sender<Vec<u8>>,
+    watch::Receiver<DeviceStatus>,
+) {
+    let (cmd_tx, _cmd_rx) = mpsc::channel(1);
+    let (_pkt_tx, pkt_rx) = mpsc::channel(1);
+    let (raw_tx, _) = broadcast::channel::<Vec<u8>>(1);
+    let (_status_tx, status_rx) = watch::channel(DeviceStatus {
+        state: models::ConnectionState::Disconnected,
+        device_id: None,
+        device_name: None,
+        connected_since: None,
+        reconnect_attempts: 0,
+    });
+    (cmd_tx, pkt_rx, raw_tx, status_rx)
+}
 
 async fn shutdown_signal() {
     tokio::signal::ctrl_c()

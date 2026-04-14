@@ -71,6 +71,14 @@ pub struct IrcConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransportConfig {
+    /// "ble" or "tcp". Changes take effect on next restart.
+    pub mode: String,
+    pub tcp_host: String,
+    pub tcp_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TcpProxyConfig {
     pub enabled: bool,
     pub port: u16,

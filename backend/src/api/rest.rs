@@ -3,7 +3,7 @@ use axum::Json;
 use prost::Message as ProstMessage;
 use serde::Serialize;
 
-use crate::api::types::{ActivityQuery, ApiResponse, AutoTracerouteConfig, ConnectRequest, IrcConfig, MessagesQuery, NicklistConfig, PacketDistributionQuery, PositionHistoryQuery, PositionNearEntry, PositionNearRequest, SendMessageRequest, TcpProxyConfig, TelemetryQuery, TileDownloadRequest, TracerouteRequest, TraceroutesQuery, WsEvent};
+use crate::api::types::{ActivityQuery, ApiResponse, AutoTracerouteConfig, ConnectRequest, IrcConfig, MessagesQuery, NicklistConfig, PacketDistributionQuery, PositionHistoryQuery, PositionNearEntry, PositionNearRequest, SendMessageRequest, TcpProxyConfig, TelemetryQuery, TileDownloadRequest, TracerouteRequest, TraceroutesQuery, TransportConfig, WsEvent};
 use crate::ble::BleCommand;
 use crate::error::{AppError, AppResult};
 use crate::models::{ChannelInfo, ConnectionState, DeviceStatus, Message, Node, Position, TelemetryPoint};
@@ -127,19 +127,27 @@ pub async fn scan_devices(
     Ok(Json(ApiResponse { data: result }))
 }
 
-/// POST /api/connect — connect to a BLE device and persist the choice.
+/// POST /api/connect — connect to the configured transport and persist choice.
+/// For BLE, `device_address` is the BLE peripheral id. For TCP, it's a `host:port`
+/// string — we route to the active transport based on the `transport_mode` setting.
 pub async fn connect_device(
     State(state): State<AppState>,
     Json(req): Json<ConnectRequest>,
 ) -> AppResult<Json<ApiResponse<DeviceStatus>>> {
-    // Persist the chosen device so the backend reconnects to it on restart.
-    crate::db::settings::set_setting(&state.db, "ble_device_address", &req.device_address).await?;
+    let mode = crate::db::settings::get_setting(&state.db, "transport_mode")
+        .await?
+        .unwrap_or_else(|| "ble".into());
 
-    // Persist PIN if provided (cleared on disconnect).
-    if let Some(ref pin) = req.pin {
-        crate::db::settings::set_setting(&state.db, "ble_pin", pin).await?;
+    if mode == "tcp" {
+        crate::db::settings::set_setting(&state.db, "tcp_target", &req.device_address).await?;
     } else {
-        crate::db::settings::delete_setting(&state.db, "ble_pin").await?;
+        crate::db::settings::set_setting(&state.db, "ble_device_address", &req.device_address)
+            .await?;
+        if let Some(ref pin) = req.pin {
+            crate::db::settings::set_setting(&state.db, "ble_pin", pin).await?;
+        } else {
+            crate::db::settings::delete_setting(&state.db, "ble_pin").await?;
+        }
     }
 
     state
@@ -148,20 +156,27 @@ pub async fn connect_device(
             device_id: req.device_address,
         })
         .await
-        .map_err(|_| AppError::Ble("BLE manager not running".into()))?;
+        .map_err(|_| AppError::Ble("transport manager not running".into()))?;
 
     // Return current status (connection happens asynchronously).
     let status = state.ble_status_rx.borrow().clone();
     Ok(Json(ApiResponse { data: status }))
 }
 
-/// POST /api/disconnect — disconnect from the current BLE device and clear the persisted choice.
+/// POST /api/disconnect — disconnect from the active transport and clear its
+/// persisted target.
 pub async fn disconnect_device(
     State(state): State<AppState>,
 ) -> AppResult<Json<ApiResponse<DeviceStatus>>> {
-    // Clear the persisted device and PIN so the backend won't auto-connect on next restart.
-    crate::db::settings::delete_setting(&state.db, "ble_device_address").await?;
-    crate::db::settings::delete_setting(&state.db, "ble_pin").await?;
+    let mode = crate::db::settings::get_setting(&state.db, "transport_mode")
+        .await?
+        .unwrap_or_else(|| "ble".into());
+    if mode == "tcp" {
+        crate::db::settings::delete_setting(&state.db, "tcp_target").await?;
+    } else {
+        crate::db::settings::delete_setting(&state.db, "ble_device_address").await?;
+        crate::db::settings::delete_setting(&state.db, "ble_pin").await?;
+    }
 
     state
         .ble_command_tx
@@ -495,6 +510,46 @@ pub async fn get_node_activity(
     let activity =
         crate::db::nodes::get_node_activity(&state.db, params.from, params.to).await?;
     Ok(Json(ApiResponse { data: activity }))
+}
+
+/// GET /api/transport/config — get transport-mode settings.
+pub async fn get_transport_config(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<TransportConfig>>> {
+    let mode = crate::db::settings::get_setting(&state.db, "transport_mode")
+        .await?
+        .unwrap_or_else(|| "ble".into());
+    // For convenience also surface the current tcp_target split into host/port.
+    let target = crate::db::settings::get_setting(&state.db, "tcp_target")
+        .await?
+        .unwrap_or_default();
+    let (host, port) = match target.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse().unwrap_or(4403)),
+        None if !target.is_empty() => (target, 4403),
+        _ => (String::new(), 4403),
+    };
+    Ok(Json(ApiResponse {
+        data: TransportConfig {
+            mode,
+            tcp_host: host,
+            tcp_port: port,
+        },
+    }))
+}
+
+/// POST /api/transport/config — set transport mode + TCP host/port. Takes
+/// effect on next backend restart (we don't hot-swap managers).
+pub async fn set_transport_config(
+    State(state): State<AppState>,
+    Json(cfg): Json<TransportConfig>,
+) -> AppResult<Json<ApiResponse<TransportConfig>>> {
+    let mode = if cfg.mode == "tcp" { "tcp" } else { "ble" };
+    crate::db::settings::set_setting(&state.db, "transport_mode", mode).await?;
+    if mode == "tcp" && !cfg.tcp_host.is_empty() {
+        let target = format!("{}:{}", cfg.tcp_host, cfg.tcp_port);
+        crate::db::settings::set_setting(&state.db, "tcp_target", &target).await?;
+    }
+    Ok(Json(ApiResponse { data: cfg }))
 }
 
 /// GET /api/irc/config — get IRC server configuration.
