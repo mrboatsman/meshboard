@@ -64,6 +64,12 @@ pub struct ActivityQuery {
     pub to: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct OnlineQuery {
+    /// Trailing window in seconds. Defaults to 1800 (30 min), clamped to [60, 86400].
+    pub window_secs: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IrcConfig {
     pub enabled: bool,

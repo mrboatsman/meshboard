@@ -122,10 +122,13 @@ pub struct NodeActivity {
     pub events: Vec<ActivityEvent>,
 }
 
-/// Get daily unique node counts from raw_packets.
+/// Get daily unique node counts from raw_packets, split by transport (mesh vs mqtt).
 pub async fn get_daily_node_counts(pool: &SqlitePool) -> AppResult<Vec<DailyNodeCount>> {
     let rows = sqlx::query_as::<_, DailyCountRow>(
-        "SELECT date(server_time) as day, COUNT(DISTINCT from_node) as node_count
+        "SELECT date(server_time) as day,
+                COUNT(DISTINCT from_node) as all_count,
+                COUNT(DISTINCT CASE WHEN via_mqtt = 0 THEN from_node END) as mesh_count,
+                COUNT(DISTINCT CASE WHEN via_mqtt = 1 THEN from_node END) as mqtt_count
          FROM raw_packets
          GROUP BY date(server_time)
          ORDER BY day",
@@ -138,22 +141,67 @@ pub async fn get_daily_node_counts(pool: &SqlitePool) -> AppResult<Vec<DailyNode
         .filter_map(|r| {
             r.day.map(|d| DailyNodeCount {
                 date: d,
-                count: r.node_count as u32,
+                all: r.all_count as u32,
+                mesh: r.mesh_count as u32,
+                mqtt: r.mqtt_count as u32,
             })
         })
         .collect())
 }
 
+/// Count distinct nodes heard in the trailing `window_secs` seconds, split by transport.
+pub async fn get_online_node_counts(
+    pool: &SqlitePool,
+    window_secs: i64,
+) -> AppResult<OnlineNodeCounts> {
+    let since = format!("-{} seconds", window_secs);
+    let row: OnlineRow = sqlx::query_as(
+        "SELECT
+            COUNT(DISTINCT from_node) as all_count,
+            COUNT(DISTINCT CASE WHEN via_mqtt = 0 THEN from_node END) as mesh_count,
+            COUNT(DISTINCT CASE WHEN via_mqtt = 1 THEN from_node END) as mqtt_count
+         FROM raw_packets
+         WHERE server_time >= datetime('now', ?)",
+    )
+    .bind(&since)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(OnlineNodeCounts {
+        all: row.all_count as u32,
+        mesh: row.mesh_count as u32,
+        mqtt: row.mqtt_count as u32,
+    })
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DailyNodeCount {
     pub date: String,
-    pub count: u32,
+    pub all: u32,
+    pub mesh: u32,
+    pub mqtt: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct OnlineNodeCounts {
+    pub all: u32,
+    pub mesh: u32,
+    pub mqtt: u32,
 }
 
 #[derive(sqlx::FromRow)]
 struct DailyCountRow {
     day: Option<String>,
-    node_count: i64,
+    all_count: i64,
+    mesh_count: i64,
+    mqtt_count: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct OnlineRow {
+    all_count: i64,
+    mesh_count: i64,
+    mqtt_count: i64,
 }
 
 #[derive(sqlx::FromRow)]

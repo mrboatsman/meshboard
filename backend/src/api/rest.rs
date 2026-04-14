@@ -3,7 +3,7 @@ use axum::Json;
 use prost::Message as ProstMessage;
 use serde::Serialize;
 
-use crate::api::types::{ActivityQuery, ApiResponse, AutoTracerouteConfig, ConnectRequest, IrcConfig, MessagesQuery, NicklistConfig, PacketDistributionQuery, PositionHistoryQuery, PositionNearEntry, PositionNearRequest, SendMessageRequest, TcpProxyConfig, TelemetryQuery, TileDownloadRequest, TracerouteRequest, TraceroutesQuery, TransportConfig, WsEvent};
+use crate::api::types::{ActivityQuery, ApiResponse, AutoTracerouteConfig, ConnectRequest, IrcConfig, MessagesQuery, NicklistConfig, OnlineQuery, PacketDistributionQuery, PositionHistoryQuery, PositionNearEntry, PositionNearRequest, SendMessageRequest, TcpProxyConfig, TelemetryQuery, TileDownloadRequest, TracerouteRequest, TraceroutesQuery, TransportConfig, WsEvent};
 use crate::ble::BleCommand;
 use crate::error::{AppError, AppResult};
 use crate::models::{ChannelInfo, ConnectionState, DeviceStatus, Message, Node, Position, TelemetryPoint};
@@ -499,6 +499,16 @@ pub async fn get_node_calendar(
     State(state): State<AppState>,
 ) -> AppResult<Json<ApiResponse<Vec<crate::db::nodes::DailyNodeCount>>>> {
     let counts = crate::db::nodes::get_daily_node_counts(&state.db).await?;
+    Ok(Json(ApiResponse { data: counts }))
+}
+
+/// GET /api/nodes/online — count distinct nodes heard in the trailing window, split mesh/mqtt.
+pub async fn get_nodes_online(
+    State(state): State<AppState>,
+    Query(params): Query<OnlineQuery>,
+) -> AppResult<Json<ApiResponse<crate::db::nodes::OnlineNodeCounts>>> {
+    let window = params.window_secs.unwrap_or(1800).clamp(60, 86_400);
+    let counts = crate::db::nodes::get_online_node_counts(&state.db, window).await?;
     Ok(Json(ApiResponse { data: counts }))
 }
 

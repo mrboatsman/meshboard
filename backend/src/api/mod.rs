@@ -33,6 +33,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/nodes", get(rest::get_nodes))
         .route("/api/nodes/activity", get(rest::get_node_activity))
         .route("/api/nodes/calendar", get(rest::get_node_calendar))
+        .route("/api/nodes/online", get(rest::get_nodes_online))
         .route("/api/nodes/{node_num}", get(rest::get_node))
         .route("/api/nodes/{node_num}/links", get(rest::get_node_links))
         .route("/api/nodes/{node_num}/traceroutes", get(rest::get_node_traceroutes))
