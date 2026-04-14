@@ -103,8 +103,8 @@
     </div>
     <div class="gauge-section">
       <NodeGauge
-        count={mesh.nodeCount}
-        capacity={Math.max(mesh.nodeCount * 2, 50)}
+        count={mesh.onlineCount}
+        capacity={Math.max(mesh.nodeCount, 50)}
         onclick={() => showCalendar = !showCalendar}
         lastSeen={packetActivity.last_seen}
         packetsLastHour={packetActivity.packets_last_hour}

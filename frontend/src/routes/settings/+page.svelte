@@ -31,6 +31,14 @@
   let tcpProxySaved = $state(false);
   let tcpProxyError = $state<string | null>(null);
 
+  // Transport (BLE vs TCP) — only one mode is active at a time.
+  let transportMode = $state<'ble' | 'tcp'>('ble');
+  let tcpHost = $state('');
+  let tcpPort = $state(4403);
+  let transportSaving = $state(false);
+  let transportSaved = $state(false);
+  let transportError = $state<string | null>(null);
+
   // Nicklist cleanup settings (IRC NAMES pruning)
   let nicklistEnabled = $state(true);
   let nicklistTtlDays = $state(14);
@@ -41,12 +49,19 @@
 
   onMount(async () => {
     try {
-      const [ircRes, trRes, tcpRes, nlRes] = await Promise.all([
+      const [ircRes, trRes, tcpRes, nlRes, transportRes] = await Promise.all([
         fetch(`${API_BASE}/api/irc/config`),
         fetch(`${API_BASE}/api/traceroutes/config`),
         fetch(`${API_BASE}/api/tcp-proxy/config`),
         fetch(`${API_BASE}/api/nicklist/config`),
+        fetch(`${API_BASE}/api/transport/config`),
       ]);
+      if (transportRes.ok) {
+        const { data } = await transportRes.json();
+        transportMode = data.mode === 'tcp' ? 'tcp' : 'ble';
+        tcpHost = data.tcp_host;
+        tcpPort = data.tcp_port;
+      }
       if (ircRes.ok) {
         const { data } = await ircRes.json();
         ircEnabled = data.enabled;
@@ -151,6 +166,55 @@
       }
     } catch { /* */ }
     finally { nicklistSaving = false; }
+  }
+
+  async function saveTransportConfig() {
+    transportSaving = true;
+    transportSaved = false;
+    transportError = null;
+    try {
+      const res = await fetch(`${API_BASE}/api/transport/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: transportMode,
+          tcp_host: tcpHost,
+          tcp_port: tcpPort,
+        }),
+      });
+      if (res.ok) {
+        transportSaved = true;
+        setTimeout(() => (transportSaved = false), 3000);
+      } else {
+        transportError = `HTTP ${res.status}`;
+      }
+    } catch (e) {
+      transportError = `${e}`;
+    } finally {
+      transportSaving = false;
+    }
+  }
+
+  async function connectTcp() {
+    if (!tcpHost.trim()) {
+      transportError = 'Host is required';
+      return;
+    }
+    transportError = null;
+    try {
+      const address = `${tcpHost.trim()}:${tcpPort}`;
+      const res = await fetch(`${API_BASE}/api/connect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device_address: address }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        transportError = body.error ?? `HTTP ${res.status}`;
+      }
+    } catch (e) {
+      transportError = `${e}`;
+    }
   }
 
   async function runNicklistCleanup() {
@@ -395,6 +459,75 @@
 <div class="page">
   <h1 class="text-headline-lg">SYSTEM_CONFIG</h1>
 
+  <!-- Transport selection — BLE or TCP, never both. -->
+  <section class="card">
+    <div class="card-header">
+      <h2 class="text-label-lg">TRANSPORT</h2>
+      <div class="status-row">
+        <span class="text-body-sm status-label">{transportMode.toUpperCase()}</span>
+      </div>
+    </div>
+    <p class="text-body-sm hint">
+      Choose how the backend reaches its Meshtastic node. Only one transport is
+      active at a time; changes take effect after a backend restart.
+    </p>
+    <div class="irc-form">
+      <div class="transport-tabs">
+        <button
+          class="tab"
+          class:active={transportMode === 'ble'}
+          onclick={() => (transportMode = 'ble')}
+        >
+          BLUETOOTH
+        </button>
+        <button
+          class="tab"
+          class:active={transportMode === 'tcp'}
+          onclick={() => (transportMode = 'tcp')}
+        >
+          TCP
+        </button>
+      </div>
+      {#if transportMode === 'tcp'}
+        <div class="field-row">
+          <label class="text-label-sm" for="tcp-host">HOST</label>
+          <input
+            id="tcp-host"
+            type="text"
+            class="text-input text-mono"
+            placeholder="192.168.1.42"
+            bind:value={tcpHost}
+          />
+        </div>
+        <div class="field-row">
+          <label class="text-label-sm" for="tcp-port-conn">PORT</label>
+          <input
+            id="tcp-port-conn"
+            type="number"
+            min="1"
+            max="65535"
+            class="port-input text-mono"
+            bind:value={tcpPort}
+          />
+        </div>
+      {/if}
+      <div class="irc-actions">
+        <Button variant="primary" onclick={saveTransportConfig} disabled={transportSaving}>
+          {transportSaving ? 'SAVING...' : 'SAVE'}
+        </Button>
+        {#if transportMode === 'tcp'}
+          <Button variant="secondary" onclick={connectTcp}>CONNECT</Button>
+        {/if}
+        {#if transportSaved}
+          <span class="save-ok text-label-sm">SAVED — RESTART BACKEND TO APPLY</span>
+        {/if}
+      </div>
+      {#if transportError}
+        <div class="irc-error text-body-sm">{transportError}</div>
+      {/if}
+    </div>
+  </section>
+
   {#if connection.isConnected}
     <!-- Connected state -->
     <section class="card">
@@ -489,8 +622,8 @@
       </div>
     </section>
 
-  {:else}
-    <!-- No device — scan and select -->
+  {:else if transportMode === 'ble'}
+    <!-- No device — scan and select (BLE only) -->
     <section class="card">
       <div class="card-header">
         <h2 class="text-label-lg">BLUETOOTH DEVICE</h2>
@@ -1310,6 +1443,31 @@
     color: var(--on-surface-variant);
     font-size: 11px;
     letter-spacing: 1px;
+  }
+
+  .transport-tabs {
+    display: flex;
+    gap: 0;
+    margin-bottom: var(--space-3);
+  }
+  .transport-tabs .tab {
+    flex: 1;
+    padding: var(--space-3);
+    background: var(--surface-container-lowest);
+    border: none;
+    color: var(--on-surface-variant);
+    font-family: var(--font-headline);
+    font-size: 11px;
+    letter-spacing: 1px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  .transport-tabs .tab:hover {
+    color: var(--on-surface);
+  }
+  .transport-tabs .tab.active {
+    background: var(--surface-container-high);
+    color: var(--primary-fixed-dim);
   }
 
   .cmd-box {
