@@ -34,6 +34,21 @@ pub struct Message {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Position {
+    pub id: i64,
+    pub node_num: u32,
+    pub timestamp: DateTime<Utc>,
+    pub server_time: DateTime<Utc>,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub altitude: Option<f64>,
+    pub ground_speed: Option<f64>,
+    pub ground_track: Option<f64>,
+    pub precision_bits: Option<i32>,
+    pub via_mqtt: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelemetryPoint {
     pub id: i64,
     pub node_num: u32,

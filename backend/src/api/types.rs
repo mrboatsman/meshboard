@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::db::traceroutes::Traceroute;
-use crate::models::{DeviceStatus, Message, Node, TelemetryPoint};
+use crate::models::{DeviceStatus, Message, Node, Position, TelemetryPoint};
 
 /// WebSocket event envelope -- shared contract with the Svelte frontend.
 #[derive(Debug, Clone, Serialize)]
@@ -14,6 +14,8 @@ pub enum WsEvent {
     NodeUpdate(Node),
     ConnectionStatus(DeviceStatus),
     NewTraceroute(Traceroute),
+    PositionUpdate(Position),
+    TileDownloadProgress(TileDownloadProgress),
     /// Request all IRC sessions to prune stale nicks from their channel lists.
     NicklistCleanup,
 }
@@ -84,6 +86,48 @@ pub struct PacketDistributionQuery {
 
 #[derive(Debug, Deserialize)]
 pub struct TraceroutesQuery {
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TileDownloadProgress {
+    pub phase: String,
+    pub done: u32,
+    pub total: u32,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TileDownloadRequest {
+    pub source_url: String,
+    pub bbox: [f64; 4],
+    pub max_zoom: u8,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PositionProbe {
+    pub node_num: u32,
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PositionNearRequest {
+    pub probes: Vec<PositionProbe>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PositionNearEntry {
+    pub node_num: u32,
+    pub at: DateTime<Utc>,
+    pub position: Option<Position>,
+    pub skew_secs: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PositionHistoryQuery {
+    pub node_num: u32,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
     pub limit: Option<i64>,
 }
 

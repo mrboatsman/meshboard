@@ -95,6 +95,51 @@ pub async fn get_links_for_node(
         .collect())
 }
 
+/// Time-bucketed SNR/RSSI for packets heard directly by `my_node` over RF.
+/// Source rows are `link_quality` entries recorded as `source='rx'`.
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct SignalBucket {
+    pub bucket: String,
+    pub avg_snr: Option<f64>,
+    pub avg_rssi: Option<f64>,
+    pub count: i64,
+}
+
+pub async fn get_signal_history(
+    pool: &SqlitePool,
+    my_node: u32,
+    bucket_minutes: i64,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> AppResult<Vec<SignalBucket>> {
+    let from_str = from.unwrap_or("1970-01-01T00:00:00Z");
+    let to_str = to.unwrap_or("9999-12-31T23:59:59Z");
+
+    let rows = sqlx::query_as::<_, SignalBucket>(
+        "SELECT
+            strftime('%Y-%m-%dT%H:', server_time) ||
+              printf('%02d', (CAST(strftime('%M', server_time) AS INTEGER) / ?1 * ?1)) ||
+              ':00Z' AS bucket,
+            AVG(snr)  AS avg_snr,
+            AVG(rssi) AS avg_rssi,
+            COUNT(*)  AS count
+         FROM link_quality
+         WHERE to_node = ?2
+           AND source = 'rx'
+           AND server_time >= ?3
+           AND server_time <= ?4
+         GROUP BY bucket
+         ORDER BY bucket",
+    )
+    .bind(bucket_minutes)
+    .bind(my_node as i64)
+    .bind(from_str)
+    .bind(to_str)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 /// Get the link quality matrix: for each (from_node, to_node) pair, return the
 /// latest SNR/RSSI and the average SNR over the last 24 hours.
 pub async fn get_link_matrix(pool: &SqlitePool) -> AppResult<Vec<LinkEntry>> {

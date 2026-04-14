@@ -8,6 +8,7 @@ mod models;
 mod outgoing;
 mod pipeline;
 mod tcp_proxy;
+mod tiles;
 mod traceroute_scheduler;
 
 use sqlx::SqlitePool;
@@ -24,6 +25,8 @@ pub struct AppState {
     pub broadcast_tx: broadcast::Sender<WsEvent>,
     pub ble_command_tx: mpsc::Sender<BleCommand>,
     pub ble_status_rx: watch::Receiver<DeviceStatus>,
+    pub pmtiles_path: std::sync::Arc<std::path::PathBuf>,
+    pub tile_jobs: std::sync::Arc<tiles::TileJobs>,
 }
 
 #[tokio::main]
@@ -90,6 +93,8 @@ async fn main() {
         broadcast_tx,
         ble_command_tx,
         ble_status_rx,
+        pmtiles_path: std::sync::Arc::new(std::path::PathBuf::from(&config.pmtiles_path)),
+        tile_jobs: std::sync::Arc::new(tiles::TileJobs::default()),
     };
 
     // Spawn the IRC server gateway (if enabled in settings)

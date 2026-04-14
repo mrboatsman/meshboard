@@ -3,6 +3,7 @@ pub mod links;
 pub mod messages;
 pub mod nodes;
 pub mod packets;
+pub mod positions;
 pub mod settings;
 pub mod telemetry;
 pub mod traceroutes;

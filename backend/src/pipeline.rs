@@ -11,7 +11,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::api::types::WsEvent;
 use crate::db;
-use crate::models::{DeviceStatus, Message as AppMessage, Node, TelemetryPoint};
+use crate::models::{DeviceStatus, Message as AppMessage, Node, Position, TelemetryPoint};
 
 /// Minimum valid Unix timestamp — anything before 2020-01-01 is treated as unreliable.
 const MIN_VALID_TIMESTAMP: u32 = 1_577_836_800;
@@ -167,8 +167,12 @@ async fn handle_mesh_packet(
         _ => None,
     };
 
+    // Single `now` shared by raw_packets + downstream handlers so server_time
+    // is identical across related rows (enables exact joins by (node,time)).
+    let now = Utc::now();
+
     // Store raw packet bytes with portnum
-    store_raw_packet(pkt, portnum, db).await?;
+    store_raw_packet(pkt, portnum, now, db).await?;
 
     let Some(mesh_packet::PayloadVariant::Decoded(ref data)) = pkt.payload_variant else {
         tracing::debug!(
@@ -179,7 +183,6 @@ async fn handle_mesh_packet(
     };
 
     let portnum = portnum.unwrap_or(PortNum::UnknownApp);
-    let now = Utc::now();
     let rx_time = sanitize_timestamp(pkt.rx_time, now);
 
     match portnum {
@@ -216,10 +219,11 @@ async fn handle_mesh_packet(
 async fn store_raw_packet(
     pkt: &protobufs::MeshPacket,
     portnum: Option<PortNum>,
+    server_time: DateTime<Utc>,
     db: &SqlitePool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let proto_bytes = pkt.encode_to_vec();
-    let now = Utc::now().to_rfc3339();
+    let now = server_time.to_rfc3339();
     let rx_time = if pkt.rx_time >= MIN_VALID_TIMESTAMP {
         Utc.timestamp_opt(pkt.rx_time as i64, 0)
             .single()
@@ -475,27 +479,20 @@ async fn handle_position(
 
     let mut points: Vec<TelemetryPoint> = Vec::new();
 
-    if let Some(lat) = position.latitude_i {
-        if lat != 0 {
-            points.push(make_point(
-                pkt.from,
-                timestamp,
-                server_time,
-                "latitude",
-                lat as f64 * 1e-7,
-            ));
-        }
+    let lat_deg = position
+        .latitude_i
+        .filter(|v| *v != 0)
+        .map(|v| v as f64 * 1e-7);
+    let lon_deg = position
+        .longitude_i
+        .filter(|v| *v != 0)
+        .map(|v| v as f64 * 1e-7);
+
+    if let Some(lat) = lat_deg {
+        points.push(make_point(pkt.from, timestamp, server_time, "latitude", lat));
     }
-    if let Some(lon) = position.longitude_i {
-        if lon != 0 {
-            points.push(make_point(
-                pkt.from,
-                timestamp,
-                server_time,
-                "longitude",
-                lon as f64 * 1e-7,
-            ));
-        }
+    if let Some(lon) = lon_deg {
+        points.push(make_point(pkt.from, timestamp, server_time, "longitude", lon));
     }
     if let Some(alt) = position.altitude {
         if alt != 0 {
@@ -534,6 +531,28 @@ async fn handle_position(
     for point in &points {
         db::telemetry::insert_telemetry(db, point).await?;
         let _ = event_tx.send(WsEvent::Telemetry(point.clone()));
+    }
+
+    // Write a consolidated positions row when we have both lat and lon.
+    if let (Some(latitude), Some(longitude)) = (lat_deg, lon_deg) {
+        let mut pos = Position {
+            id: 0,
+            node_num: pkt.from,
+            timestamp,
+            server_time,
+            latitude,
+            longitude,
+            altitude: position.altitude.filter(|v| *v != 0).map(|v| v as f64),
+            ground_speed: position.ground_speed.filter(|v| *v != 0).map(|v| v as f64),
+            ground_track: position
+                .ground_track
+                .filter(|v| *v != 0)
+                .map(|v| v as f64 * 1e-2),
+            precision_bits: Some(position.precision_bits as i32),
+            via_mqtt: pkt.via_mqtt,
+        };
+        pos.id = db::positions::insert_position(db, &pos).await?;
+        let _ = event_tx.send(WsEvent::PositionUpdate(pos));
     }
 
     if !points.is_empty() {

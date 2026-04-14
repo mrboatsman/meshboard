@@ -3,10 +3,10 @@ use axum::Json;
 use prost::Message as ProstMessage;
 use serde::Serialize;
 
-use crate::api::types::{ActivityQuery, ApiResponse, AutoTracerouteConfig, ConnectRequest, IrcConfig, MessagesQuery, NicklistConfig, PacketDistributionQuery, SendMessageRequest, TcpProxyConfig, TelemetryQuery, TracerouteRequest, TraceroutesQuery, WsEvent};
+use crate::api::types::{ActivityQuery, ApiResponse, AutoTracerouteConfig, ConnectRequest, IrcConfig, MessagesQuery, NicklistConfig, PacketDistributionQuery, PositionHistoryQuery, PositionNearEntry, PositionNearRequest, SendMessageRequest, TcpProxyConfig, TelemetryQuery, TileDownloadRequest, TracerouteRequest, TraceroutesQuery, WsEvent};
 use crate::ble::BleCommand;
 use crate::error::{AppError, AppResult};
-use crate::models::{ChannelInfo, ConnectionState, DeviceStatus, Message, Node, TelemetryPoint};
+use crate::models::{ChannelInfo, ConnectionState, DeviceStatus, Message, Node, Position, TelemetryPoint};
 use crate::AppState;
 
 // -- Existing data endpoints --
@@ -223,6 +223,32 @@ pub async fn get_links(
     Ok(Json(ApiResponse { data: links }))
 }
 
+/// GET /api/signal/history?bucket=&from=&to= — time-bucketed SNR/RSSI for
+/// packets our BLE-connected node heard directly over RF.
+pub async fn get_signal_history(
+    State(state): State<AppState>,
+    Query(params): Query<PacketDistributionQuery>,
+) -> AppResult<Json<ApiResponse<Vec<crate::db::links::SignalBucket>>>> {
+    let my_node: Option<u32> = crate::db::settings::get_setting(&state.db, "my_node_num")
+        .await?
+        .and_then(|s| s.parse().ok());
+    let Some(my_node) = my_node else {
+        return Ok(Json(ApiResponse { data: vec![] }));
+    };
+    let bucket_minutes = params.bucket.unwrap_or(15).max(1);
+    let from_str = params.from.map(|dt| dt.to_rfc3339());
+    let to_str = params.to.map(|dt| dt.to_rfc3339());
+    let data = crate::db::links::get_signal_history(
+        &state.db,
+        my_node,
+        bucket_minutes,
+        from_str.as_deref(),
+        to_str.as_deref(),
+    )
+    .await?;
+    Ok(Json(ApiResponse { data }))
+}
+
 /// GET /api/my-node — returns the node_num of the currently connected device
 /// (learned from the Meshtastic MyInfo packet and persisted in settings).
 /// Null if we've never seen a MyInfo yet.
@@ -267,6 +293,190 @@ pub async fn get_traceroutes(
     let limit = params.limit.unwrap_or(100).min(500);
     let traceroutes = crate::db::traceroutes::get_traceroutes(&state.db, limit).await?;
     Ok(Json(ApiResponse { data: traceroutes }))
+}
+
+/// GET /api/map/positions/latest — latest known position per node (for map pins).
+pub async fn get_latest_positions(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<Vec<Position>>>> {
+    let positions = crate::db::positions::get_latest_per_node(&state.db).await?;
+    Ok(Json(ApiResponse { data: positions }))
+}
+
+/// GET /api/map/positions?node_num=&from=&to=&limit= — position history for one node.
+pub async fn get_position_history(
+    State(state): State<AppState>,
+    Query(params): Query<PositionHistoryQuery>,
+) -> AppResult<Json<ApiResponse<Vec<Position>>>> {
+    let limit = params.limit.unwrap_or(1000).min(10_000);
+    let positions = crate::db::positions::get_history(
+        &state.db,
+        params.node_num,
+        params.from,
+        params.to,
+        limit,
+    )
+    .await?;
+    Ok(Json(ApiResponse { data: positions }))
+}
+
+/// GET /api/map/tiles/status — basemap file presence + metadata.
+pub async fn get_tile_status(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<crate::tiles::TileStatus>>> {
+    let data = crate::tiles::status(&state.pmtiles_path, &state.db, &state.tile_jobs).await?;
+    Ok(Json(ApiResponse { data }))
+}
+
+/// POST /api/map/tiles/download — start a bbox extraction job.
+pub async fn download_tiles(
+    State(state): State<AppState>,
+    Json(req): Json<TileDownloadRequest>,
+) -> AppResult<Json<ApiResponse<&'static str>>> {
+    let dst = (*state.pmtiles_path).clone();
+    let source_url = req.source_url.clone();
+    let bbox = req.bbox;
+    let max_zoom = req.max_zoom.min(16);
+
+    state
+        .tile_jobs
+        .start(
+            dst,
+            source_url.clone(),
+            bbox,
+            max_zoom,
+            state.broadcast_tx.clone(),
+        )
+        .await
+        .map_err(AppError::BadRequest)?;
+
+    // Persist the choice so the UI can display the last-used values.
+    let _ = crate::db::settings::set_setting(&state.db, "basemap_source_url", &source_url).await;
+    let _ = crate::db::settings::set_setting(
+        &state.db,
+        "basemap_bbox",
+        &serde_json::to_string(&bbox).unwrap_or_default(),
+    )
+    .await;
+    let _ = crate::db::settings::set_setting(
+        &state.db,
+        "basemap_max_zoom",
+        &max_zoom.to_string(),
+    )
+    .await;
+    let _ = crate::db::settings::set_setting(
+        &state.db,
+        "basemap_downloaded_at",
+        &chrono::Utc::now().to_rfc3339(),
+    )
+    .await;
+
+    Ok(Json(ApiResponse { data: "started" }))
+}
+
+/// POST /api/map/tiles/cancel — signal the running extraction to stop.
+pub async fn cancel_tiles(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<&'static str>>> {
+    state.tile_jobs.cancel().await;
+    Ok(Json(ApiResponse { data: "cancel requested" }))
+}
+
+/// POST /api/map/tiles/upload — stream an already-built .pmtiles file to disk.
+/// Workaround for 32-bit hosts where the `pmtiles` crate can't address >4 GB
+/// remote sources: the operator extracts on a 64-bit machine, we just receive
+/// the bytes and drop them into place.
+pub async fn upload_tiles(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+) -> AppResult<Json<ApiResponse<&'static str>>> {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
+    if state.tile_jobs.is_active().await {
+        return Err(AppError::BadRequest(
+            "a download job is in progress; cancel it first".into(),
+        ));
+    }
+
+    let dst = state.pmtiles_path.as_ref().clone();
+    if let Some(parent) = dst.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| AppError::BadRequest(format!("mkdir: {e}")))?;
+    }
+    let dst_tmp = dst.with_extension("pmtiles.tmp");
+
+    let mut file = tokio::fs::File::create(&dst_tmp)
+        .await
+        .map_err(|e| AppError::BadRequest(format!("create tmp file: {e}")))?;
+
+    // Verify magic bytes on the first chunk so we fail fast on a misdirected
+    // upload (e.g. HTML page, wrong file).
+    let mut magic_checked = false;
+    let mut body = request.into_body().into_data_stream();
+    let mut total: u64 = 0;
+    while let Some(chunk) = body.next().await {
+        let bytes = chunk.map_err(|e| AppError::BadRequest(format!("read body: {e}")))?;
+        if !magic_checked {
+            if bytes.len() < 7 || &bytes[..7] != b"PMTiles" {
+                let _ = tokio::fs::remove_file(&dst_tmp).await;
+                return Err(AppError::BadRequest(
+                    "uploaded file is not a PMTiles archive (missing magic bytes)".into(),
+                ));
+            }
+            magic_checked = true;
+        }
+        file.write_all(&bytes)
+            .await
+            .map_err(|e| AppError::BadRequest(format!("write: {e}")))?;
+        total += bytes.len() as u64;
+    }
+    file.flush()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("flush: {e}")))?;
+    drop(file);
+
+    tokio::fs::rename(&dst_tmp, &dst)
+        .await
+        .map_err(|e| AppError::BadRequest(format!("rename: {e}")))?;
+
+    // Record metadata for the settings status view.
+    let _ = crate::db::settings::set_setting(&state.db, "basemap_source_url", "uploaded").await;
+    let _ = crate::db::settings::set_setting(
+        &state.db,
+        "basemap_downloaded_at",
+        &chrono::Utc::now().to_rfc3339(),
+    )
+    .await;
+
+    tracing::info!("basemap uploaded: {} bytes -> {}", total, dst.display());
+    Ok(Json(ApiResponse { data: "uploaded" }))
+}
+
+/// POST /api/map/positions/near — batched "position nearest in time" lookup
+/// for a set of (node_num, timestamp) probes. No time limit.
+pub async fn positions_near(
+    State(state): State<AppState>,
+    Json(req): Json<PositionNearRequest>,
+) -> AppResult<Json<ApiResponse<Vec<PositionNearEntry>>>> {
+    let mut out = Vec::with_capacity(req.probes.len());
+    for probe in req.probes {
+        let (position, skew_secs) =
+            match crate::db::positions::get_nearest_in_time(&state.db, probe.node_num, probe.at)
+                .await?
+            {
+                Some((p, s)) => (Some(p), Some(s)),
+                None => (None, None),
+            };
+        out.push(PositionNearEntry {
+            node_num: probe.node_num,
+            at: probe.at,
+            position,
+            skew_secs,
+        });
+    }
+    Ok(Json(ApiResponse { data: out }))
 }
 
 /// GET /api/nodes/calendar — get daily unique node counts for the calendar heatmap.
@@ -373,6 +583,15 @@ pub async fn get_packet_distribution(
         to_str.as_deref(),
     )
     .await?;
+    Ok(Json(ApiResponse { data }))
+}
+
+/// GET /api/packets/activity — last-seen timestamp + packets-per-hour snapshot
+/// for the dashboard gauge.
+pub async fn get_packet_activity(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<crate::db::packets::PacketActivity>>> {
+    let data = crate::db::packets::get_packet_activity(&state.db).await?;
     Ok(Json(ApiResponse { data }))
 }
 

@@ -8,7 +8,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 axum = { version = "0.8", features = ["ws"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["cors", "trace"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "chrono", "migrate"] }
 meshtastic = { version = "0.1", default-features = false }
 btleplug = { version = "0.11", features = ["serde"] }
@@ -25,6 +25,8 @@ futures = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
 mime_guess = "2"
 rust-embed = { version = "8", optional = true }
+pmtiles = { version = "0.21", features = ["http-async", "reqwest-rustls", "write"] }
+bytes = "1"
 
 [features]
 # When enabled, the built SvelteKit app (frontend/build) is embedded into the

@@ -2,6 +2,32 @@ use sqlx::SqlitePool;
 
 use crate::error::AppResult;
 
+/// Snapshot of recent packet activity — used for the dashboard gauge.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PacketActivity {
+    /// Server time of the most recent packet seen (RFC 3339) — None if empty.
+    pub last_seen: Option<String>,
+    /// Packets received in the last 60 minutes.
+    pub packets_last_hour: i64,
+}
+
+pub async fn get_packet_activity(pool: &SqlitePool) -> AppResult<PacketActivity> {
+    let (last_seen,): (Option<String>,) =
+        sqlx::query_as("SELECT MAX(server_time) FROM raw_packets")
+            .fetch_one(pool)
+            .await?;
+    let (packets_last_hour,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM raw_packets
+         WHERE server_time >= datetime('now', '-1 hour')",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(PacketActivity {
+        last_seen,
+        packets_last_hour,
+    })
+}
+
 /// A time-bucketed count of packets by portnum.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PacketBucket {

@@ -1,10 +1,12 @@
 pub mod rest;
+pub mod tiles;
 pub mod types;
 pub mod ws;
 
 #[cfg(feature = "frontend")]
 pub mod frontend;
 
+use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderName, Method};
 use axum::routing::{get, post};
 use axum::Router;
@@ -41,7 +43,20 @@ pub fn router(state: AppState) -> Router {
         .route("/api/telemetry/distribution", get(rest::get_metric_distribution))
         .route("/api/packets/distribution", get(rest::get_packet_distribution))
         .route("/api/packets/totals", get(rest::get_packet_totals))
+        .route("/api/packets/activity", get(rest::get_packet_activity))
         .route("/api/links", get(rest::get_links))
+        .route("/api/signal/history", get(rest::get_signal_history))
+        .route("/api/map/positions/latest", get(rest::get_latest_positions))
+        .route("/api/map/positions", get(rest::get_position_history))
+        .route("/api/map/positions/near", post(rest::positions_near))
+        .route("/api/tiles/basemap.pmtiles", get(tiles::serve_basemap))
+        .route("/api/map/tiles/status", get(rest::get_tile_status))
+        .route("/api/map/tiles/download", post(rest::download_tiles))
+        .route("/api/map/tiles/cancel", post(rest::cancel_tiles))
+        .route(
+            "/api/map/tiles/upload",
+            post(rest::upload_tiles).layer(DefaultBodyLimit::disable()),
+        )
         .route("/api/traceroutes", get(rest::get_traceroutes))
         .route("/api/traceroutes/config", get(rest::get_traceroute_config).post(rest::set_traceroute_config))
         .route("/api/traceroutes/trigger", post(rest::trigger_traceroute))

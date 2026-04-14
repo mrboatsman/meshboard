@@ -6,6 +6,8 @@ pub struct Config {
     pub api_port: u16,
     pub irc_port: u16,
     pub tcp_proxy_port: u16,
+    /// Path to the PMTiles basemap file served at /api/tiles/basemap.pmtiles.
+    pub pmtiles_path: String,
 }
 
 impl Default for Config {
@@ -25,6 +27,8 @@ impl Default for Config {
                 .ok()
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(4403),
+            pmtiles_path: std::env::var("MESHBOARD_PMTILES_PATH")
+                .unwrap_or_else(|_| "tiles/basemap.pmtiles".to_string()),
         }
     }
 }
