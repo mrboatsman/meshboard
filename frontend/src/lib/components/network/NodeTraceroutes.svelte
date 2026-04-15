@@ -80,30 +80,6 @@
     return false;
   }
 
-  /** Slice a linear path down to just the segment between us and target,
-   *  preserving direction. Returns null if either endpoint isn't in the path.
-   *  Also returns the matching SNR slice (one SNR per hop). */
-  function subpath(
-    path: number[],
-    snrs: number[],
-    me: number,
-    target: number,
-  ): { path: number[]; snrs: number[] } | null {
-    const iMe = path.indexOf(me);
-    const iTarget = path.indexOf(target);
-    if (iMe === -1 || iTarget === -1) return null;
-    const [lo, hi] = iMe < iTarget ? [iMe, iTarget] : [iTarget, iMe];
-    const sliced = path.slice(lo, hi + 1);
-    // snr_towards[i] corresponds to the hop from path[i] to path[i+1].
-    const slicedSnrs = snrs.slice(lo, hi);
-    // If we inverted direction (target comes first in path), reverse.
-    if (iMe > iTarget) {
-      sliced.reverse();
-      slicedSnrs.reverse();
-    }
-    return { path: sliced, snrs: slicedSnrs };
-  }
-
   /**
    * Walk a single direction of a traceroute (forward or back) and upsert each
    * hop edge into the latest-per-edge map, but only if the incoming
@@ -134,29 +110,18 @@
   }
 
   /**
-   * Ingest only the subpath between our node and the target (inclusive),
-   * from both forward and return directions. An individual traceroute may
-   * not have us and the target adjacent — our node could be the origin and
-   * the target a mid-route hop, or any other combination — so we slice the
-   * full path down to just the portion that represents the us↔target hop
-   * chain, then merge those edges.
+   * Ingest the full traceroute — forward path from_node → route → to_node,
+   * and return path if present. We render the entire chain so the graph
+   * mirrors the geo map's view of the same record (both endpoints plus all
+   * intermediate hops are always shown).
    */
   function ingest(tr: Traceroute, map: Map<string, EdgeData>) {
-    if (myNodeNum == null) return false;
     let changed = false;
-
     const forwardPath = [tr.from_node, ...tr.route, tr.to_node];
-    const fwd = subpath(forwardPath, tr.snr_towards, myNodeNum, nodeNum);
-    if (fwd && fwd.path.length >= 2) {
-      if (mergePath(map, fwd.path, fwd.snrs, tr.server_time)) changed = true;
-    }
-
+    if (mergePath(map, forwardPath, tr.snr_towards, tr.server_time)) changed = true;
     if (tr.route_back && tr.route_back.length > 0) {
       const backPath = [tr.to_node, ...tr.route_back, tr.from_node];
-      const back = subpath(backPath, tr.snr_back, myNodeNum, nodeNum);
-      if (back && back.path.length >= 2) {
-        if (mergePath(map, back.path, back.snrs, tr.server_time)) changed = true;
-      }
+      if (mergePath(map, backPath, tr.snr_back, tr.server_time)) changed = true;
     }
     return changed;
   }
@@ -233,7 +198,7 @@
     // chose, or the most recent qualifying one.
     const active = override ?? latestTrace;
     let edgeList: EdgeData[] = [];
-    if (active && myNodeNum != null) {
+    if (active) {
       const tmp = new Map<string, EdgeData>();
       ingest(active, tmp);
       edgeList = [...tmp.values()];
@@ -435,12 +400,12 @@
   </div>
   {#if loading}
     <p class="empty">// LOADING TRACEROUTE DATA...</p>
+  {:else if (override ?? latestTrace)}
+    <svg bind:this={svgEl} class="viz"></svg>
   {:else if myNodeNum == null}
     <p class="empty">// OUR OWN NODE NOT KNOWN YET — CONNECT A DEVICE TO ESTABLISH ORIGIN</p>
-  {:else if !(override ?? latestTrace)}
-    <p class="empty">// NO TRACEROUTES BETWEEN OUR NODE AND THIS TARGET YET — TRIGGER ONE FROM /NETWORK</p>
   {:else}
-    <svg bind:this={svgEl} class="viz"></svg>
+    <p class="empty">// NO TRACEROUTES BETWEEN OUR NODE AND THIS TARGET YET — TRIGGER ONE FROM /NETWORK</p>
   {/if}
 </div>
 
