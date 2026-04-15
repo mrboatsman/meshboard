@@ -64,11 +64,24 @@
 
   /**
    * Bisect unknowns: any run of `null`s in `coords` becomes evenly-spaced
-   * midpoints between the enclosing knowns. Edges (unknown at head/tail) snap
-   * to the nearest known neighbour so the chain is still connected.
+   * midpoints between the enclosing knowns. For leading/trailing runs where
+   * only one side has a known anchor, extrapolate along the direction
+   * established by the next known in the chain so unknowns float in a
+   * straight line instead of stacking on top of the single anchor.
    */
   function bisectUnknowns(coords: (NodePoint | null)[]): NodePoint[] {
-    if (coords.every((c) => c === null)) return [];
+    const knownIdxs: number[] = [];
+    for (let k = 0; k < coords.length; k++) if (coords[k] !== null) knownIdxs.push(k);
+    if (knownIdxs.length === 0) return [];
+
+    const mkInferred = (orig: NodePoint | null, lng: number, lat: number): NodePoint => ({
+      node_num: orig === null ? 0 : orig.node_num,
+      lng,
+      lat,
+      inferred: true,
+      skew_secs: null,
+    });
+
     const out: NodePoint[] = [];
     let i = 0;
     while (i < coords.length) {
@@ -78,29 +91,68 @@
         i++;
         continue;
       }
-      // Find run [i, j) of nulls.
+      // Run of nulls [i, j).
       let j = i;
       while (j < coords.length && coords[j] === null) j++;
-      const prev = i > 0 ? coords[i - 1] : null;
-      let nextKnown: NodePoint | null = j < coords.length ? (coords[j] as NodePoint) : null;
-      // If no known before, borrow from after (and vice-versa).
-      const anchorA = prev ?? nextKnown;
-      const anchorB = nextKnown ?? prev;
-      if (!anchorA || !anchorB) {
+      const runLen = j - i;
+      const prev = i > 0 ? (coords[i - 1] as NodePoint) : null;
+      const next = j < coords.length ? (coords[j] as NodePoint) : null;
+
+      if (prev && next) {
+        // Interior run — evenly spaced between the two knowns.
+        for (let k = 0; k < runLen; k++) {
+          const t = (k + 1) / (runLen + 1);
+          out.push(mkInferred(
+            coords[i + k],
+            prev.lng + (next.lng - prev.lng) * t,
+            prev.lat + (next.lat - prev.lat) * t,
+          ));
+        }
+      } else if (prev && !next) {
+        // Trailing run — extrapolate forward from (secondPrev → prev).
+        const prevIdx = i - 1;
+        const secondIdx = [...knownIdxs].reverse().find((k) => k < prevIdx);
+        if (secondIdx !== undefined) {
+          const second = coords[secondIdx] as NodePoint;
+          const span = prevIdx - secondIdx;
+          const dx = (prev.lng - second.lng) / span;
+          const dy = (prev.lat - second.lat) / span;
+          for (let k = 0; k < runLen; k++) {
+            out.push(mkInferred(coords[i + k], prev.lng + dx * (k + 1), prev.lat + dy * (k + 1)));
+          }
+        } else {
+          // Only one known in whole chain — offset slightly so markers don't overlap.
+          for (let k = 0; k < runLen; k++) {
+            out.push(mkInferred(coords[i + k], prev.lng + 0.0005 * (k + 1), prev.lat));
+          }
+        }
+      } else if (!prev && next) {
+        // Leading run — extrapolate backward from (next → secondNext).
+        const nextIdx = j;
+        const secondIdx = knownIdxs.find((k) => k > nextIdx);
+        if (secondIdx !== undefined) {
+          const second = coords[secondIdx] as NodePoint;
+          const span = secondIdx - nextIdx;
+          const dx = (next.lng - second.lng) / span;
+          const dy = (next.lat - second.lat) / span;
+          for (let k = 0; k < runLen; k++) {
+            const stepsBefore = runLen - k;
+            out.push(mkInferred(
+              coords[i + k],
+              next.lng + dx * stepsBefore,
+              next.lat + dy * stepsBefore,
+            ));
+          }
+        } else {
+          for (let k = 0; k < runLen; k++) {
+            const stepsBefore = runLen - k;
+            out.push(mkInferred(coords[i + k], next.lng - 0.0005 * stepsBefore, next.lat));
+          }
+        }
+      } else {
+        // Unreachable: knownIdxs non-empty guarantees at least one side.
         i = j;
         continue;
-      }
-      const runLen = j - i;
-      for (let k = 0; k < runLen; k++) {
-        const t = (k + 1) / (runLen + 1);
-        const orig = coords[i + k];
-        out.push({
-          node_num: orig === null ? 0 : (orig as NodePoint).node_num, // null here means real unknown; we'll overwrite below
-          lng: anchorA.lng + (anchorB.lng - anchorA.lng) * t,
-          lat: anchorA.lat + (anchorB.lat - anchorA.lat) * t,
-          inferred: true,
-          skew_secs: null,
-        });
       }
       i = j;
     }
