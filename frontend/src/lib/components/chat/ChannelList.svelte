@@ -1,4 +1,6 @@
 <script lang="ts">
+  import type { ActiveThread, DmThread } from '$lib/stores/chat.svelte';
+
   interface Channel {
     index: number;
     name: string;
@@ -8,11 +10,13 @@
 
   interface Props {
     channels: Channel[];
-    activeChannel: number;
-    onSelect: (index: number) => void;
+    dms: DmThread[];
+    active: ActiveThread;
+    onSelectChannel: (index: number) => void;
+    onSelectDm: (peer: number) => void;
   }
 
-  let { channels, activeChannel, onSelect }: Props = $props();
+  let { channels, dms, active, onSelectChannel, onSelectDm }: Props = $props();
 </script>
 
 <aside class="channel-list">
@@ -21,8 +25,8 @@
     {#each channels as channel (channel.index)}
       <button
         class="channel"
-        class:active={channel.index === activeChannel}
-        onclick={() => onSelect(channel.index)}
+        class:active={active.kind === 'channel' && channel.index === active.index}
+        onclick={() => onSelectChannel(channel.index)}
       >
         <span class="channel-name">#{channel.name}</span>
         {#if channel.messageCount > 0}
@@ -31,6 +35,23 @@
       </button>
     {/each}
   </nav>
+  {#if dms.length > 0}
+    <div class="header text-label-sm">Direct Messages</div>
+    <nav class="channels">
+      {#each dms as dm (dm.peer)}
+        <button
+          class="channel"
+          class:active={active.kind === 'dm' && dm.peer === active.peer}
+          onclick={() => onSelectDm(dm.peer)}
+        >
+          <span class="channel-name">@{dm.nick}</span>
+          {#if dm.messageCount > 0}
+            <span class="badge">{dm.messageCount}</span>
+          {/if}
+        </button>
+      {/each}
+    </nav>
+  {/if}
 </aside>
 
 <style>

@@ -27,6 +27,40 @@ function windowCutoff(window: TimeWindow): Date | null {
   }
 }
 
+/**
+ * A directional "something just happened" event MapView turns into a moving
+ * dot. `kind` lets the consumer tint dots differently per packet type, and
+ * `path` is the ordered hop sequence (length >= 2) from source to destination.
+ */
+export interface FlowEvent {
+  id: number;
+  kind: 'message' | 'telemetry' | 'position' | 'node_update' | 'traceroute';
+  path: number[];
+  serverTime: string;
+}
+
+const PREFS_STORAGE_KEY = 'meshboard:map:prefs';
+
+interface MapPrefs {
+  timeWindow?: TimeWindow;
+  showMesh?: boolean;
+  showMqtt?: boolean;
+  showRoutes?: boolean;
+  showFlows?: boolean;
+  showViewList?: boolean;
+}
+
+function loadPrefs(): MapPrefs {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as MapPrefs;
+  } catch {
+    return {};
+  }
+}
+
 export class MapState {
   /** Latest known position per node_num. */
   latestPositions = $state<Map<number, Position>>(new Map());
@@ -37,6 +71,47 @@ export class MapState {
   showMesh = $state(true);
   showMqtt = $state(true);
   showRoutes = $state(true);
+  /** Turn the live flow-animation layer on/off. */
+  showFlows = $state(true);
+  /** Toggle the "nodes in current viewport" sidebar. */
+  showViewList = $state(false);
+
+  constructor() {
+    const p = loadPrefs();
+    if (p.timeWindow) this.timeWindow = p.timeWindow;
+    if (typeof p.showMesh === 'boolean') this.showMesh = p.showMesh;
+    if (typeof p.showMqtt === 'boolean') this.showMqtt = p.showMqtt;
+    if (typeof p.showRoutes === 'boolean') this.showRoutes = p.showRoutes;
+    if (typeof p.showFlows === 'boolean') this.showFlows = p.showFlows;
+    if (typeof p.showViewList === 'boolean') this.showViewList = p.showViewList;
+
+    // Persist any toggle change to localStorage. $effect.root gives us an
+    // effect lifecycle outside a component — no destroy call needed since
+    // the store lives for the app lifetime.
+    $effect.root(() => {
+      $effect(() => {
+        const prefs: MapPrefs = {
+          timeWindow: this.timeWindow,
+          showMesh: this.showMesh,
+          showMqtt: this.showMqtt,
+          showRoutes: this.showRoutes,
+          showFlows: this.showFlows,
+          showViewList: this.showViewList,
+        };
+        try {
+          localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+        } catch {
+          /* quota / private mode */
+        }
+      });
+    });
+  }
+  /** node_num of the node currently hovered — either on the map or in the
+   *  viewport list. Shared so hovering one side highlights the other. */
+  hoveredNode = $state<number | null>(null);
+  /** node_nums whose latest position lies within the current map bounds.
+   *  Populated by MapView on map movement. */
+  visibleNodeIds = $state<Set<number>>(new Set());
   loaded = $state(false);
 
   /** Incrementing tick + last-active node_num so consumers (MapView) can
@@ -44,10 +119,52 @@ export class MapState {
   activityTick = $state(0);
   lastActiveNode = $state<number | null>(null);
 
+  /** The latest flow event — incremented whenever a new packet-direction
+   *  animation should be dispatched. Consumers read via $effect on `flowTick`. */
+  flowTick = $state(0);
+  lastFlow = $state<FlowEvent | null>(null);
+  private flowCounter = 0;
+
   /** Mark a node as having just sent data. */
   pulse(nodeNum: number): void {
     this.lastActiveNode = nodeNum;
     this.activityTick += 1;
+  }
+
+  /** Publish a directional flow. `path` must be [source, ..., destination].
+   *  Lengths < 2 are dropped — nothing to animate. */
+  emitFlow(event: Omit<FlowEvent, 'id'>): void {
+    if (event.path.length < 2) return;
+    this.flowCounter += 1;
+    const full: FlowEvent = { ...event, id: this.flowCounter };
+    this.lastFlow = full;
+    this.flowTick += 1;
+  }
+
+  /** Emit animation(s) for a packet originating at `source`. When `target` is
+   *  broadcast (or omitted) we fan out to all known neighbors that have a
+   *  position on the map, so users see the packet radiating outward. */
+  emitPacketFlow(
+    source: number,
+    kind: FlowEvent['kind'],
+    target?: number | null,
+  ): void {
+    const BROADCAST = 0xffffffff;
+    if (!this.latestPositions.has(source)) return;
+    const now = new Date().toISOString();
+    if (target != null && target !== BROADCAST && target !== 0) {
+      if (!this.latestPositions.has(target)) return;
+      this.emitFlow({ kind, path: [source, target], serverTime: now });
+      return;
+    }
+    const neighbors = new Set<number>();
+    for (const l of this.links) {
+      if (l.from_node === source && this.latestPositions.has(l.to_node)) neighbors.add(l.to_node);
+      if (l.to_node === source && this.latestPositions.has(l.from_node)) neighbors.add(l.from_node);
+    }
+    for (const n of neighbors) {
+      this.emitFlow({ kind, path: [source, n], serverTime: now });
+    }
   }
 
   positionsList = $derived(
@@ -93,6 +210,12 @@ export class MapState {
 
   handleNewTraceroute(tr: TracerouteEvent): void {
     this.traceroutes = [tr, ...this.traceroutes].slice(0, 500);
+    // Animate the forward path if we have any hops.
+    this.emitFlow({
+      kind: 'traceroute',
+      path: [tr.from_node, ...tr.route, tr.to_node],
+      serverTime: tr.server_time,
+    });
   }
 
   handlePositionUpdate(p: Position): void {

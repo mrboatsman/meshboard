@@ -2,16 +2,18 @@
   import { page } from '$app/state';
   import { getMesh } from '$lib/stores/context';
   import { formatNodeId, formatTimestamp, formatDate } from '$lib/utils/format';
-  import type { Node, TelemetryPoint } from '$lib/types/mesh';
+  import type { Node, Position, TelemetryPoint } from '$lib/types/mesh';
   import NodeTraceroutes from '$lib/components/network/NodeTraceroutes.svelte';
   import TracerouteGeoMap from '$lib/components/network/TracerouteGeoMap.svelte';
+  import NodeMiniMap from '$lib/components/network/NodeMiniMap.svelte';
   import NodeEventLog from '$lib/components/network/NodeEventLog.svelte';
   import TelemetryChart from '$lib/components/telemetry/TelemetryChart.svelte';
   import NodeLink from '$lib/components/shared/NodeLink.svelte';
+  import Panel from '$lib/components/hud/Panel.svelte';
+  import KV from '$lib/components/hud/KV.svelte';
 
   const mesh = getMesh();
 
-  // Node number comes from the URL — parse as int. SvelteKit gives us a string.
   const nodeNum = $derived(Number(page.params.node_num));
 
   let node = $state<Node | null>(null);
@@ -23,7 +25,16 @@
   let traceroutes = $state<Traceroute[]>([]);
   let selectedTraceroute = $state<Traceroute | null>(null);
   let topologyView = $state<'graph' | 'geo'>('graph');
+  let latestPosition = $state<Position | null>(null);
+  let transport = $state<TransportStats | null>(null);
 
+  interface TransportStats {
+    node_num: number;
+    mqtt_count: number;
+    mesh_count: number;
+    last_mqtt: string | null;
+    last_mesh: string | null;
+  }
 
   interface LinkEntry {
     from_node: number;
@@ -64,9 +75,6 @@
       return;
     }
 
-    // Prefer in-memory mesh state so navigation feels instant; backfill from
-    // the API for anything the client hasn't seen (telemetry history, links,
-    // traceroutes).
     const cached = mesh.nodes.get(n);
     if (cached) {
       node = cached;
@@ -78,7 +86,9 @@
       fetchJson<TelemetryPoint[]>(`/api/telemetry?node_num=${n}&limit=2000`),
       fetchJson<LinkEntry[]>(`/api/nodes/${n}/links`),
       fetchJson<Traceroute[]>(`/api/nodes/${n}/traceroutes`),
-    ]).then(([n0, t, l, tr]) => {
+      fetchJson<Position[]>(`/api/map/positions?node_num=${n}&limit=1`),
+      fetchJson<TransportStats>(`/api/nodes/${n}/transport`),
+    ]).then(([n0, t, l, tr, pos, tp]) => {
       if (n0) {
         node = n0;
         nodeError = null;
@@ -88,18 +98,16 @@
       telemetryHistory = t ?? [];
       links = l ?? [];
       traceroutes = tr ?? [];
-      selectedTraceroute = null; // reset on node change
+      selectedTraceroute = null;
+      latestPosition = pos && pos.length > 0 ? pos[0] : null;
+      transport = tp ?? null;
       nodeLoading = false;
     });
   });
 
-  // Chart state — which telemetry kinds the user has chosen to plot. Starts
-  // empty; user clicks a kind chip to toggle plotting. Persists across a given
-  // page view but resets when switching to a different node.
   let selectedChartKinds = $state<Set<string>>(new Set());
 
   $effect(() => {
-    // Reset chart selection whenever the viewed node changes.
     nodeNum;
     selectedChartKinds = new Set();
   });
@@ -111,14 +119,12 @@
     selectedChartKinds = next;
   }
 
-  // All telemetry kinds this node has reported, sorted.
   const availableKinds = $derived.by(() => {
     const s = new Set<string>();
     for (const p of telemetryHistory) s.add(p.kind);
     return [...s].sort();
   });
 
-  // Memoize one series per kind so each chart only sees its own points.
   const seriesByKind = $derived.by(() => {
     const map = new Map<string, TelemetryPoint[]>();
     for (const p of telemetryHistory) {
@@ -128,7 +134,6 @@
     return map;
   });
 
-  // Latest value per telemetry kind.
   const latestMetrics = $derived.by(() => {
     const map = new Map<string, TelemetryPoint>();
     for (const p of telemetryHistory) {
@@ -138,6 +143,38 @@
       }
     }
     return [...map.entries()].sort(([a], [b]) => a.localeCompare(b));
+  });
+
+  const isOnline = $derived.by(() => {
+    if (!node?.last_heard) return false;
+    return Date.now() - Date.parse(node.last_heard) < 30 * 60 * 1000;
+  });
+
+  type TransportBadge = 'mqtt-only' | 'mqtt-mostly' | 'mixed' | 'mesh-mostly' | 'mesh-only' | null;
+  const transportBadge = $derived.by<TransportBadge>(() => {
+    if (!transport) return null;
+    const { mqtt_count, mesh_count } = transport;
+    const total = mqtt_count + mesh_count;
+    if (total === 0) return null;
+    if (mesh_count === 0) return 'mqtt-only';
+    if (mqtt_count === 0) return 'mesh-only';
+    const mqttRatio = mqtt_count / total;
+    if (mqttRatio >= 0.8) return 'mqtt-mostly';
+    if (mqttRatio <= 0.2) return 'mesh-mostly';
+    return 'mixed';
+  });
+
+  const mqttPercent = $derived.by(() => {
+    if (!transport) return 0;
+    const total = transport.mqtt_count + transport.mesh_count;
+    return total === 0 ? 0 : Math.round((transport.mqtt_count / total) * 100);
+  });
+
+  const batteryPct = $derived.by(() => {
+    for (const [k, p] of latestMetrics) {
+      if (k === 'battery_level') return Math.round(p.value);
+    }
+    return null;
   });
 
   function nodeName(nodeId: number): string {
@@ -189,514 +226,529 @@
   }
 </script>
 
-<section class="page">
+<section class="node-page">
   {#if nodeLoading && !node}
-    <p class="text-mono">// LOADING NODE...</p>
+    <div class="state-msg">// LOADING NODE...</div>
   {:else if nodeError && !node}
-    <p class="text-mono error">// {nodeError.toUpperCase()}</p>
+    <div class="state-msg error">// {nodeError.toUpperCase()}</div>
   {:else if node}
-    <header class="header">
-      <div class="identity">
-        <div class="short-chip">{node.short_name ?? '—'}</div>
-        <div class="names">
-          <h1 class="long-name">{node.long_name ?? 'Unnamed node'}</h1>
-          <code class="node-id">{formatNodeId(node.node_num)}</code>
-        </div>
-      </div>
-      <dl class="meta">
-        <div><dt>HW</dt><dd>{node.hw_model ?? '—'}</dd></div>
-        <div><dt>ROLE</dt><dd>{node.role ?? '—'}</dd></div>
-        <div><dt>FIRMWARE</dt><dd>{node.firmware_version ?? '—'}</dd></div>
-        <div><dt>HOPS</dt><dd>{node.hop_count ?? '—'}</dd></div>
-        <div><dt>SNR</dt><dd>{node.snr != null ? `${node.snr.toFixed(1)} dB` : '—'}</dd></div>
-        <div><dt>RSSI</dt><dd>{node.rssi != null ? `${node.rssi} dBm` : '—'}</dd></div>
-        <div><dt>LAST HEARD</dt><dd>{formatLastHeard(node.last_heard)}</dd></div>
-      </dl>
-    </header>
-
-    <!-- LATEST METRICS -->
-    <section class="panel">
-      <h2>LATEST METRICS</h2>
-      {#if latestMetrics.length === 0}
-        <p class="empty">// NO TELEMETRY RECORDED FOR THIS NODE</p>
-      {:else}
-        <div class="metric-grid">
-          {#each latestMetrics as [kind, point]}
-            <div class="metric">
-              <div class="metric-kind">{kind.replace(/_/g, ' ').toUpperCase()}</div>
-              <div class="metric-value">{formatValue(kind, point.value)}</div>
-              <div class="metric-time">{formatTimestamp(point.timestamp)}</div>
+    <div class="grid">
+      <div class="cell identity">
+        <Panel title="NODE.IDENTITY" idx="01" sub={formatNodeId(node.node_num)}>
+          {#snippet right()}
+            <div class="id-right">
+              {#if transportBadge}
+                <span
+                  class="transport-badge {transportBadge}"
+                  title={`${transport?.mqtt_count ?? 0} via MQTT · ${transport?.mesh_count ?? 0} via mesh${transport?.last_mqtt ? ` · last MQTT ${formatTimestamp(transport.last_mqtt)}` : ''}`}
+                >
+                  {#if transportBadge === 'mqtt-only'}MQTT
+                  {:else if transportBadge === 'mesh-only'}MESH
+                  {:else}MQTT {mqttPercent}%
+                  {/if}
+                </span>
+              {/if}
+              <span class="status-dot" class:online={isOnline}>● {isOnline ? 'ONLINE' : 'OFFLINE'}</span>
             </div>
-          {/each}
-        </div>
-      {/if}
-    </section>
-
-    <!-- METRIC PLOTS -->
-    <section class="panel">
-      <h2>METRIC PLOTS</h2>
-      {#if availableKinds.length === 0}
-        <p class="empty">// NO TELEMETRY DATA YET</p>
-      {:else}
-        <div class="kind-chips">
-          {#each availableKinds as kind}
-            <button
-              class="chip"
-              class:active={selectedChartKinds.has(kind)}
-              onclick={() => toggleChartKind(kind)}
-            >
-              {kind.replace(/_/g, ' ').toUpperCase()}
-            </button>
-          {/each}
-        </div>
-        {#if selectedChartKinds.size === 0}
-          <p class="empty">// SELECT ONE OR MORE METRICS ABOVE TO PLOT</p>
-        {:else}
-          <div class="chart-stack">
-            {#each [...selectedChartKinds] as kind (kind)}
-              {@const points = seriesByKind.get(kind) ?? []}
-              <div class="chart-block">
-                <h3 class="chart-title">{kind.replace(/_/g, ' ').toUpperCase()}</h3>
-                <TelemetryChart
-                  {kind}
-                  series={[{ nodeNum, name: node.short_name ?? node.long_name ?? formatNodeId(nodeNum), points }]}
-                />
+          {/snippet}
+          <div class="id-body">
+            <div class="id-head">
+              <div class="short-chip">{node.short_name ?? '—'}</div>
+              <div class="names">
+                <div class="long-name">{node.long_name ?? 'Unnamed node'}</div>
+                <div class="node-id">{formatNodeId(node.node_num)}</div>
               </div>
-            {/each}
-          </div>
-        {/if}
-      {/if}
-    </section>
-
-    <!-- LIVE TOPOLOGY + RELATIONS (side-by-side on wide screens) -->
-    <section class="panel traceroute-split">
-      <div class="split-pane split-graph">
-        <div class="split-header">
-          <h2>TRACEROUTE TOPOLOGY</h2>
-          <div class="view-switch">
-            <button
-              class="view-btn"
-              class:active={topologyView === 'graph'}
-              onclick={() => (topologyView = 'graph')}
-            >
-              GRAPH
-            </button>
-            <button
-              class="view-btn"
-              class:active={topologyView === 'geo'}
-              onclick={() => (topologyView = 'geo')}
-            >
-              GEO MAP
-            </button>
-            {#if selectedTraceroute}
-              <button class="reset-btn" onclick={() => (selectedTraceroute = null)}>
-                SHOW LATEST ×
-              </button>
+            </div>
+            <div class="kpi-grid">
+              <KV k="HW" value={node.hw_model ?? '—'} />
+              <KV k="ROLE" value={node.role ?? '—'} />
+              <KV k="FW" value={node.firmware_version ?? '—'} />
+              <KV k="HOPS" value={node.hop_count ?? '—'} />
+              <KV k="SNR" value={node.snr != null ? `${node.snr.toFixed(1)} dB` : '—'} tone="accent" />
+              <KV k="RSSI" value={node.rssi != null ? `${node.rssi} dBm` : '—'} tone="accent2" />
+              <KV k="BAT" value={batteryPct != null ? `${batteryPct}%` : '—'}
+                  tone={batteryPct != null && batteryPct < 30 ? 'critical' : batteryPct != null && batteryPct < 50 ? 'alert' : 'accent'} />
+              <KV k="LAST HEARD" value={formatLastHeard(node.last_heard)} />
+              {#if transport && transport.mqtt_count + transport.mesh_count > 0}
+                <KV
+                  k="TRANSPORT"
+                  value={`${transport.mesh_count} mesh / ${transport.mqtt_count} mqtt`}
+                  tone={transportBadge === 'mqtt-only' || transportBadge === 'mqtt-mostly' ? 'alert' : 'accent'}
+                />
+              {/if}
+            </div>
+            {#if latestPosition}
+              <NodeMiniMap
+                latitude={latestPosition.latitude}
+                longitude={latestPosition.longitude}
+                altitude={latestPosition.altitude}
+                serverTime={latestPosition.server_time}
+                label={node.short_name ?? formatNodeId(node.node_num)}
+              />
             {/if}
           </div>
-        </div>
-        {#if topologyView === 'graph'}
-          <NodeTraceroutes {nodeNum} override={selectedTraceroute} />
-        {:else}
-          <div class="geo-wrap">
-            <TracerouteGeoMap traceroute={selectedTraceroute ?? traceroutes[0] ?? null} />
-          </div>
-          <p class="geo-caveat">
-            // POSITIONS ARE APPROXIMATE — EACH NODE IS PLACED AT ITS NEAREST-IN-TIME
-            POSITION REPORT, WHICH MAY PREDATE THE TRACEROUTE BY HOURS OR DAYS.
-            NODES WITHOUT ANY POSITION HISTORY ARE PLACED BETWEEN THEIR NEIGHBOURS
-            IN THE ROUTE AND MARKED AS UNKNOWN (◌).
-          </p>
-        {/if}
+        </Panel>
       </div>
-      <div class="split-pane split-table">
-        <h2>TRACEROUTE RELATIONS</h2>
-        {#if traceroutes.length === 0}
-          <p class="empty">// NO TRACEROUTES INVOLVING THIS NODE</p>
-        {:else}
-          <div class="table-scroll">
-            <table class="tbl">
-              <thead>
-                <tr>
-                  <th>WHEN</th><th>FROM → TO</th><th>HOPS</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#each traceroutes as tr}
-                  <tr
-                    class="clickable"
-                    class:selected={selectedTraceroute?.id === tr.id}
-                    onclick={() => (selectedTraceroute = tr)}
-                  >
-                    <td>{formatTimestamp(tr.server_time)}</td>
-                    <td class="endpoints">
-                      <NodeLink nodeNum={tr.from_node}>{nodeName(tr.from_node)}</NodeLink>
-                      <span class="arrow">→</span>
-                      <NodeLink nodeNum={tr.to_node}>{nodeName(tr.to_node)}</NodeLink>
-                    </td>
-                    <td>{tr.route.length + (tr.route_back?.length ?? 0)}</td>
-                  </tr>
+
+      <div class="cell metrics">
+        <Panel title="LATEST.METRICS" idx="02" sub="{latestMetrics.length} KINDS">
+          {#if latestMetrics.length === 0}
+            <div class="empty">// NO TELEMETRY RECORDED FOR THIS NODE</div>
+          {:else}
+            <div class="metric-grid">
+              {#each latestMetrics as [kind, point] (kind)}
+                <div class="metric">
+                  <div class="metric-kind">{kind.replace(/_/g, '.').toUpperCase()}</div>
+                  <div class="metric-value">{formatValue(kind, point.value)}</div>
+                  <div class="metric-time">{formatTimestamp(point.timestamp)}</div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </Panel>
+      </div>
+
+      <div class="cell plots">
+        <Panel title="METRIC.PLOTS" idx="03" sub="SELECT KINDS TO CHART">
+          {#if availableKinds.length === 0}
+            <div class="empty">// NO TELEMETRY DATA YET</div>
+          {:else}
+            <div class="kind-chips">
+              {#each availableKinds as kind (kind)}
+                <button
+                  class="chip"
+                  class:active={selectedChartKinds.has(kind)}
+                  onclick={() => toggleChartKind(kind)}
+                >
+                  {kind.replace(/_/g, '.').toUpperCase()}
+                </button>
+              {/each}
+            </div>
+            {#if selectedChartKinds.size === 0}
+              <div class="empty">// SELECT ONE OR MORE METRICS ABOVE TO PLOT</div>
+            {:else}
+              <div class="chart-stack">
+                {#each [...selectedChartKinds] as kind (kind)}
+                  {@const points = seriesByKind.get(kind) ?? []}
+                  <div class="chart-block">
+                    <div class="chart-title">{kind.replace(/_/g, '.').toUpperCase()}</div>
+                    <TelemetryChart
+                      {kind}
+                      series={[{ nodeNum, name: node.short_name ?? node.long_name ?? formatNodeId(nodeNum), points }]}
+                    />
+                  </div>
                 {/each}
-              </tbody>
-            </table>
-          </div>
-        {/if}
+              </div>
+            {/if}
+          {/if}
+        </Panel>
       </div>
-    </section>
 
-    <!-- LINK QUALITY RELATIONS -->
-    <section class="panel">
-      <h2>LINK OBSERVATIONS</h2>
-      {#if links.length === 0}
-        <p class="empty">// NO LINK DATA</p>
-      {:else}
-        <table class="tbl">
-          <thead>
-            <tr>
-              <th>FROM</th><th>TO</th><th>SNR</th><th>RSSI</th><th>HOPS</th><th>SOURCE</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each links.slice(0, 50) as link}
-              <tr>
-                <td><NodeLink nodeNum={link.from_node}>{nodeName(link.from_node)}</NodeLink></td>
-                <td><NodeLink nodeNum={link.to_node}>{nodeName(link.to_node)}</NodeLink></td>
-                <td>{link.snr != null ? link.snr.toFixed(1) : '—'}</td>
-                <td>{link.rssi != null ? link.rssi : '—'}</td>
-                <td>{link.hop_count ?? '—'}</td>
-                <td>{link.source?.toUpperCase() ?? '—'}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      {/if}
-    </section>
+      <div class="cell topo">
+        <Panel title="TRACEROUTE.TOPOLOGY" idx="04" sub={selectedTraceroute ? 'SELECTED ROUTE' : 'LATEST ROUTE'}>
+          {#snippet right()}
+            <div class="topo-ctl">
+              <button
+                class="view-btn"
+                class:active={topologyView === 'graph'}
+                onclick={() => (topologyView = 'graph')}
+              >GRAPH</button>
+              <button
+                class="view-btn"
+                class:active={topologyView === 'geo'}
+                onclick={() => (topologyView = 'geo')}
+              >GEO</button>
+              {#if selectedTraceroute}
+                <button class="reset-btn" onclick={() => (selectedTraceroute = null)}>LATEST ×</button>
+              {/if}
+            </div>
+          {/snippet}
+          {#if topologyView === 'graph'}
+            <div class="topo-host">
+              <NodeTraceroutes {nodeNum} override={selectedTraceroute} />
+            </div>
+          {:else}
+            <div class="geo-wrap">
+              <TracerouteGeoMap traceroute={selectedTraceroute ?? traceroutes[0] ?? null} />
+            </div>
+            <div class="caveat">
+              // POSITIONS APPROXIMATE — EACH NODE PLACED AT NEAREST-IN-TIME POSITION REPORT.
+              UNKNOWN NODES PLACED BETWEEN NEIGHBOURS (◌).
+            </div>
+          {/if}
+        </Panel>
+      </div>
 
-    <!-- RECENT PACKETS -->
-    <section class="panel">
-      <h2>RECENT PACKETS FROM THIS NODE</h2>
-      <NodeEventLog {nodeNum} />
-    </section>
+      <div class="cell tr-list">
+        <Panel title="TRACEROUTE.RELATIONS" idx="05" sub="{traceroutes.length} ROUTES">
+          {#if traceroutes.length === 0}
+            <div class="empty">// NO TRACEROUTES INVOLVING THIS NODE</div>
+          {:else}
+            <div class="table-scroll">
+              <table class="tbl">
+                <thead>
+                  <tr><th>WHEN</th><th>FROM → TO</th><th>HOPS</th></tr>
+                </thead>
+                <tbody>
+                  {#each traceroutes as tr (tr.id)}
+                    <tr
+                      class="clickable"
+                      class:selected={selectedTraceroute?.id === tr.id}
+                      onclick={() => (selectedTraceroute = tr)}
+                    >
+                      <td>{formatTimestamp(tr.server_time)}</td>
+                      <td class="endpoints">
+                        <NodeLink nodeNum={tr.from_node}>{nodeName(tr.from_node)}</NodeLink>
+                        <span class="arrow">→</span>
+                        <NodeLink nodeNum={tr.to_node}>{nodeName(tr.to_node)}</NodeLink>
+                      </td>
+                      <td>{tr.route.length + (tr.route_back?.length ?? 0)}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+        </Panel>
+      </div>
+
+      <div class="cell links">
+        <Panel title="LINK.OBSERVATIONS" idx="06" sub="{links.length} LINKS">
+          {#if links.length === 0}
+            <div class="empty">// NO LINK DATA</div>
+          {:else}
+            <div class="table-scroll">
+              <table class="tbl">
+                <thead>
+                  <tr><th>FROM</th><th>TO</th><th>SNR</th><th>RSSI</th><th>HOPS</th><th>SRC</th></tr>
+                </thead>
+                <tbody>
+                  {#each links.slice(0, 50) as link, i (i)}
+                    <tr>
+                      <td><NodeLink nodeNum={link.from_node}>{nodeName(link.from_node)}</NodeLink></td>
+                      <td><NodeLink nodeNum={link.to_node}>{nodeName(link.to_node)}</NodeLink></td>
+                      <td>{link.snr != null ? link.snr.toFixed(1) : '—'}</td>
+                      <td>{link.rssi != null ? link.rssi : '—'}</td>
+                      <td>{link.hop_count ?? '—'}</td>
+                      <td>{link.source?.toUpperCase() ?? '—'}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+        </Panel>
+      </div>
+
+      <div class="cell packets">
+        <Panel title="PACKET.STREAM" idx="07" sub="RECENT PACKETS FROM THIS NODE">
+          <NodeEventLog {nodeNum} />
+        </Panel>
+      </div>
+    </div>
   {/if}
 </section>
 
 <style>
-  .page {
-    padding: var(--space-5);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-5);
-    max-width: 1200px;
-    margin: 0 auto;
+  .node-page {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    padding: 12px;
+    background: var(--bg);
   }
 
-  .header {
-    background: var(--surface-container);
-    padding: var(--space-5);
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
+  .state-msg {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-mute);
+    letter-spacing: 1px;
+    padding: 20px;
+  }
+  .state-msg.error { color: var(--critical); }
+
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px;
   }
 
-  .identity {
+  .cell { min-width: 0; display: flex; }
+  .cell :global(.panel) { flex: 1; }
+  .identity { grid-column: 1 / -1; }
+  .metrics { grid-column: 1 / -1; }
+  .plots { grid-column: 1 / -1; }
+  .topo { grid-column: 1; }
+  .tr-list { grid-column: 2; }
+  .links { grid-column: 1 / -1; }
+  .packets { grid-column: 1 / -1; }
+
+  @media (max-width: 960px) {
+    .topo, .tr-list { grid-column: 1 / -1; }
+  }
+
+  .id-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .id-head {
     display: flex;
     align-items: center;
-    gap: var(--space-4);
+    gap: 12px;
   }
 
   .short-chip {
     font-family: var(--font-mono);
-    font-size: 18px;
-    font-weight: 600;
-    background: var(--primary);
-    color: var(--on-primary);
-    padding: var(--space-3) var(--space-4);
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    color: var(--accent);
+    background: var(--panel-hi);
+    border: 1px solid var(--accent);
+    padding: 8px 12px;
     text-transform: uppercase;
-    letter-spacing: 1px;
+  }
+
+  .names {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
   }
 
   .long-name {
-    font-family: var(--font-headline);
-    font-size: 22px;
+    font-family: var(--font-body);
+    font-size: 16px;
     font-weight: 600;
-    letter-spacing: 0.5px;
-    margin: 0;
-    color: var(--on-surface);
+    color: var(--text);
+    letter-spacing: 0.3px;
   }
 
   .node-id {
     font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--on-surface-variant);
-  }
-
-  .meta {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: var(--space-3);
-    margin: 0;
-  }
-
-  .meta > div {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .meta dt {
-    font-family: var(--font-headline);
-    font-size: 10px;
-    letter-spacing: 0.75px;
-    color: var(--on-surface-variant);
-    margin: 0;
-  }
-
-  .meta dd {
-    font-family: var(--font-mono);
-    font-size: 13px;
-    color: var(--on-surface);
-    margin: 0;
-  }
-
-  .panel {
-    background: var(--surface-container);
-    padding: var(--space-4) var(--space-5);
-  }
-
-  .panel h2 {
-    font-family: var(--font-headline);
-    font-size: 12px;
-    font-weight: 600;
+    font-size: 11px;
+    color: var(--text-mute);
     letter-spacing: 1px;
-    color: var(--primary-fixed-dim);
-    margin: 0 0 var(--space-4) 0;
+  }
+
+  .status-dot {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 1.5px;
+    color: var(--critical);
+  }
+  .status-dot.online { color: var(--accent); }
+
+  .id-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .transport-badge {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    padding: 3px 6px;
+    border: 1px solid currentColor;
+    white-space: nowrap;
+    cursor: help;
+  }
+  .transport-badge.mqtt-only { color: var(--alert, #FFB800); }
+  .transport-badge.mqtt-mostly { color: var(--alert, #FFB800); }
+  .transport-badge.mixed { color: var(--accent-2, #00D2FD); }
+  .transport-badge.mesh-mostly { color: var(--accent); }
+  .transport-badge.mesh-only { color: var(--accent); }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 1px;
+    background: var(--border);
   }
 
   .empty {
     font-family: var(--font-mono);
     font-size: 11px;
-    color: var(--on-surface-variant);
-    opacity: 0.7;
-    margin: 0;
-  }
-
-  .error {
-    color: var(--error, #ff6b6b);
+    color: var(--text-mute);
+    letter-spacing: 1px;
+    padding: 8px 0;
   }
 
   .metric-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: var(--space-3);
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 1px;
+    background: var(--border);
   }
 
   .metric {
-    background: var(--surface-container-lowest);
-    padding: var(--space-3);
+    background: var(--panel);
+    padding: 8px 10px;
     display: flex;
     flex-direction: column;
     gap: 2px;
+    min-width: 0;
   }
 
   .metric-kind {
-    font-family: var(--font-headline);
-    font-size: 10px;
-    letter-spacing: 0.75px;
-    color: var(--on-surface-variant);
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-mute);
+    letter-spacing: 1.5px;
   }
 
   .metric-value {
     font-family: var(--font-mono);
-    font-size: 18px;
-    color: var(--on-surface);
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text);
   }
 
   .metric-time {
     font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-mute);
+    letter-spacing: 1px;
+  }
+
+  .kind-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 10px;
+  }
+
+  .chip {
+    font-family: var(--font-mono);
     font-size: 10px;
-    color: var(--on-surface-variant);
-    opacity: 0.7;
+    letter-spacing: 1.5px;
+    padding: 4px 8px;
+    background: var(--panel-hi);
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: color 0.1s, border-color 0.1s, background 0.1s;
+  }
+  .chip:hover { color: var(--text); border-color: var(--border-hi); }
+  .chip.active {
+    color: var(--bg);
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .chart-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .chart-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .chart-title {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 1.5px;
+    color: var(--accent);
+  }
+
+  .topo-ctl {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .view-btn,
+  .reset-btn {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 1.5px;
+    padding: 3px 8px;
+    background: transparent;
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: color 0.1s, border-color 0.1s;
+  }
+  .view-btn:hover,
+  .reset-btn:hover { color: var(--text); border-color: var(--border-hi); }
+  .view-btn.active {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .topo-host {
+    flex: 1;
+    min-height: 420px;
+  }
+
+  .geo-wrap {
+    width: 100%;
+    height: 420px;
+    background: var(--panel-hi);
+    border: 1px solid var(--border);
+  }
+
+  .caveat {
+    margin-top: 8px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 1.5;
+    color: var(--text-mute);
+    letter-spacing: 0.5px;
+  }
+
+  .table-scroll {
+    max-height: 420px;
+    overflow-y: auto;
   }
 
   .tbl {
     width: 100%;
     border-collapse: collapse;
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 11px;
   }
 
   .tbl th {
+    position: sticky;
+    top: 0;
+    background: var(--panel);
     text-align: left;
-    font-family: var(--font-headline);
-    font-size: 10px;
-    letter-spacing: 0.75px;
-    color: var(--on-surface-variant);
-    padding: var(--space-2) var(--space-3);
-    border-bottom: 1px solid rgb(59 75 55 / 0.15);
+    font-size: 9px;
+    letter-spacing: 1.5px;
+    color: var(--text-mute);
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    font-weight: 600;
   }
 
   .tbl td {
-    padding: var(--space-2) var(--space-3);
-    color: var(--on-surface);
+    padding: 4px 8px;
+    color: var(--text);
     vertical-align: top;
+    border-bottom: 1px dashed var(--border);
   }
 
-  .tbl tr:nth-child(even) td {
-    background: var(--surface-container-lowest);
-  }
-
-  .kind-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    margin-bottom: var(--space-4);
-  }
-
-  .chip {
-    font-family: var(--font-headline);
-    font-size: 10px;
-    letter-spacing: 0.75px;
-    padding: var(--space-2) var(--space-3);
-    background: var(--surface-container-lowest);
-    color: var(--on-surface-variant);
-    border: 1px solid transparent;
-    cursor: pointer;
-    transition: background-color 0.15s, color 0.15s;
-  }
-
-  .chip:hover {
-    color: var(--on-surface);
-  }
-
-  .chip.active {
-    background: var(--primary);
-    color: var(--on-primary);
-  }
-
-  .chart-stack {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-4);
-  }
-
-  .chart-block {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-  }
-
-  .chart-title {
-    font-family: var(--font-headline);
-    font-size: 11px;
-    letter-spacing: 0.75px;
-    color: var(--on-surface-variant);
-    margin: 0;
-  }
-
-  .traceroute-split {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: var(--space-5);
-    align-items: start;
-  }
-
-  @media (max-width: 960px) {
-    .traceroute-split {
-      grid-template-columns: 1fr;
-    }
-  }
-
-  .split-pane {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-  }
-
-  .split-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-
-  .split-header h2 {
-    margin: 0;
-  }
-
-  .reset-btn {
-    font-family: var(--font-headline);
-    font-size: 10px;
-    letter-spacing: 0.75px;
-    padding: var(--space-2) var(--space-3);
-    background: var(--surface-container-lowest);
-    color: var(--primary-fixed-dim);
-    border: none;
-    cursor: pointer;
-  }
-
-  .reset-btn:hover {
-    background: var(--surface-container-highest);
-  }
-
-  .view-switch {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  .view-btn {
-    font-family: var(--font-headline);
-    font-size: 10px;
-    letter-spacing: 0.75px;
-    padding: var(--space-2) var(--space-3);
-    background: transparent;
-    color: var(--on-surface-variant);
-    border: 1px solid color-mix(in srgb, var(--outline-variant) 25%, transparent);
-    cursor: pointer;
-    transition: color 0.15s, border-color 0.15s;
-  }
-  .view-btn:hover { color: var(--on-surface); }
-  .view-btn.active {
-    color: var(--primary-fixed-dim);
-    border-color: var(--primary-fixed-dim);
-  }
-
-  .geo-wrap {
-    width: 100%;
-    height: 520px;
-    background: var(--surface-container);
-  }
-
-  .geo-caveat {
-    margin-top: var(--space-3);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    line-height: 1.5;
-    color: var(--on-surface-variant);
-    opacity: 0.75;
-  }
-
-  .table-scroll {
-    max-height: 520px;
-    overflow-y: auto;
-  }
-
-  .tbl tr.clickable {
-    cursor: pointer;
-    transition: background-color 0.1s;
-  }
-
-  .tbl tr.clickable:hover td {
-    background: var(--surface-container-highest);
-  }
-
+  .tbl tr.clickable { cursor: pointer; }
+  .tbl tr.clickable:hover td { background: var(--panel-hi); }
   .tbl tr.selected td {
-    background: var(--primary);
-    color: var(--on-primary);
+    background: var(--panel-hi);
+    color: var(--accent);
+    border-bottom-color: var(--accent);
   }
 
   .endpoints {
     display: flex;
-    gap: var(--space-2);
+    gap: 6px;
     align-items: baseline;
     white-space: nowrap;
     overflow: hidden;
@@ -704,7 +756,6 @@
   }
 
   .arrow {
-    color: var(--on-surface-variant);
-    opacity: 0.6;
+    color: var(--text-mute);
   }
 </style>

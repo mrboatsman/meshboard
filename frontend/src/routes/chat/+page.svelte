@@ -1,5 +1,4 @@
 <script lang="ts">
-  import type { Message } from '$lib/types/mesh';
   import { getChat, getConnection } from '$lib/stores/context';
   import ChannelList from '$lib/components/chat/ChannelList.svelte';
   import MessageFeed from '$lib/components/chat/MessageFeed.svelte';
@@ -10,19 +9,40 @@
   const connection = getConnection();
 
   const isConnected = $derived(connection.state === 'connected');
-  const activeChannelName = $derived(
-    chat.channels.find((c) => c.index === chat.activeChannel)?.name ?? `Channel ${chat.activeChannel}`
-  );
+
+  const activeLabel = $derived.by(() => {
+    if (chat.activeThread.kind === 'channel') {
+      const idx = chat.activeThread.index;
+      const name =
+        chat.channels.find((c) => c.index === idx)?.name ?? `Channel ${idx}`;
+      return `#${name}`;
+    }
+    const peer = chat.activeThread.peer;
+    const nick = chat.dmThreads.find((d) => d.peer === peer)?.nick ?? `node_${peer.toString(16).padStart(8, '0')}`;
+    return `@${nick}`;
+  });
+
+  const inputChannelName = $derived.by(() => {
+    const t = chat.activeThread;
+    if (t.kind === 'channel') {
+      return chat.channels.find((c) => c.index === t.index)?.name ?? `Channel ${t.index}`;
+    }
+    return chat.dmThreads.find((d) => d.peer === t.peer)?.nick ?? 'dm';
+  });
 
   const displayMessages = $derived(
-    chat.searchQuery.length >= 2 ? chat.searchResults : chat.channelMessages
+    chat.searchQuery.length >= 2 ? chat.searchResults : chat.channelMessages,
   );
 
   function handleSend(text: string) {
+    const body =
+      chat.activeThread.kind === 'channel'
+        ? { text, channel: chat.activeThread.index }
+        : { text, to_node: chat.activeThread.peer };
     fetch('/api/messages/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, channel: chat.activeChannel }),
+      body: JSON.stringify(body),
     });
   }
 
@@ -39,12 +59,14 @@
 <div class="chat-layout">
   <ChannelList
     channels={chat.channels}
-    activeChannel={chat.activeChannel}
-    onSelect={(index) => chat.setChannel(index)}
+    dms={chat.dmThreads}
+    active={chat.activeThread}
+    onSelectChannel={(index) => chat.setChannel(index)}
+    onSelectDm={(peer) => chat.setDm(peer)}
   />
   <div class="chat-main">
     <div class="chat-header">
-      <span class="active-indicator text-label-sm">Active Channel: #{activeChannelName}</span>
+      <span class="active-indicator text-label-sm">Active: {activeLabel}</span>
     </div>
     <ChatSearch
       bind:query={chat.searchQuery}
@@ -54,8 +76,8 @@
     />
     <MessageFeed messages={displayMessages} />
     <MessageInput
-      channel={chat.activeChannel}
-      channelName={activeChannelName}
+      channel={chat.activeThread.kind === 'channel' ? chat.activeThread.index : 0}
+      channelName={inputChannelName}
       onSend={handleSend}
       disabled={!isConnected}
     />

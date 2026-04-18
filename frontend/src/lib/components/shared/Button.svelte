@@ -11,50 +11,42 @@
   let { variant = 'primary', onclick, disabled = false, children }: Props = $props();
 </script>
 
-<button
-  class="btn btn-{variant}"
-  {onclick}
-  {disabled}
->
+<button class="btn btn-{variant}" {onclick} {disabled}>
   {@render children()}
 </button>
 
 <style>
   .btn {
-    font-family: var(--font-headline);
-    font-size: 13px;
+    font-family: var(--font-mono);
+    font-size: 11px;
     font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.5px;
-    padding: var(--space-2) var(--space-4);
-    border: none;
-    border-radius: var(--radius);
+    letter-spacing: 1.5px;
+    padding: 6px 14px;
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-dim);
     cursor: pointer;
-    transition: opacity 0.15s;
-    line-height: 1.4;
+    transition: color 0.15s, border-color 0.15s, background-color 0.15s;
+    line-height: 1.3;
   }
-
   .btn:disabled {
     opacity: 0.4;
     cursor: not-allowed;
   }
-
   .btn:not(:disabled):hover {
-    opacity: 0.85;
+    color: var(--text);
+    border-color: var(--border-hi);
+    background: var(--panel-hi);
   }
 
   .btn-primary {
-    background: var(--primary-container);
-    color: var(--on-primary-container);
+    border-color: var(--accent);
+    color: var(--accent);
   }
-
-  .btn-secondary {
-    background: transparent;
-    color: var(--on-surface);
-    border: 1px solid rgb(59 75 55 / 0.2);
-  }
-
-  .btn-secondary:not(:disabled):hover {
-    border-color: rgb(59 75 55 / 0.5);
+  .btn-primary:not(:disabled):hover {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent);
+    border-color: var(--accent);
   }
 </style>

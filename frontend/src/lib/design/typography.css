@@ -1,12 +1,4 @@
-/* ── Font Face Declarations ── */
-
-@font-face {
-  font-family: 'Space Grotesk';
-  src: url('/fonts/SpaceGrotesk-Variable.woff2') format('woff2');
-  font-weight: 300 700;
-  font-display: swap;
-  font-style: normal;
-}
+/* Self-hosted Inter. JetBrains Mono comes from Google Fonts via app.html. */
 
 @font-face {
   font-family: 'Inter';
@@ -16,120 +8,47 @@
   font-style: normal;
 }
 
-/* ── Display — Space Grotesk ── */
-
-.text-display-lg {
-  font-family: var(--font-headline);
-  font-size: 57px;
-  line-height: 1.12;
-  font-weight: 700;
-  letter-spacing: -0.25px;
-}
-
-.text-display-md {
-  font-family: var(--font-headline);
-  font-size: 45px;
-  line-height: 1.16;
-  font-weight: 700;
-  letter-spacing: 0;
-}
-
-.text-display-sm {
-  font-family: var(--font-headline);
-  font-size: 36px;
-  line-height: 1.22;
-  font-weight: 700;
-  letter-spacing: 0;
-}
-
-/* ── Headline — Space Grotesk ── */
-
-.text-headline-lg {
-  font-family: var(--font-headline);
-  font-size: 32px;
-  line-height: 1.25;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-
-.text-headline-md {
-  font-family: var(--font-headline);
-  font-size: 28px;
-  line-height: 1.29;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-
-.text-headline-sm {
-  font-family: var(--font-headline);
-  font-size: 24px;
-  line-height: 1.33;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-
-/* ── Body — Inter ── */
-
-.text-body-lg {
-  font-family: var(--font-body);
-  font-size: 16px;
-  line-height: 1.5;
-  font-weight: 400;
-  letter-spacing: 0.5px;
-}
-
-.text-body-md {
-  font-family: var(--font-body);
-  font-size: 14px;
-  line-height: 1.43;
-  font-weight: 400;
-  letter-spacing: 0.25px;
-}
-
-.text-body-sm {
-  font-family: var(--font-body);
-  font-size: 12px;
-  line-height: 1.33;
-  font-weight: 400;
-  letter-spacing: 0.4px;
-}
-
-/* ── Label — Space Grotesk, ALL CAPS ── */
-
-.text-label-lg {
-  font-family: var(--font-headline);
-  font-size: 14px;
-  line-height: 1.43;
-  font-weight: 500;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-}
-
-.text-label-md {
-  font-family: var(--font-headline);
-  font-size: 12px;
-  line-height: 1.33;
-  font-weight: 500;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-}
-
-.text-label-sm {
-  font-family: var(--font-headline);
-  font-size: 11px;
-  line-height: 1.45;
-  font-weight: 500;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-}
-
-/* ── Mono — Tabular lining for telemetry ── */
-
+/* Mono data readout — tabular numbers for telemetry */
 .text-mono {
   font-family: var(--font-mono);
-  font-size: 14px;
-  line-height: 1.43;
-  font-weight: 400;
   font-variant-numeric: tabular-nums lining-nums;
   letter-spacing: 0;
 }
+
+/* Uppercase label — used throughout the HUD */
+.text-label-sm {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.4;
+  font-weight: 500;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--text-mute);
+}
+
+.text-label-md {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.text-label-lg {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+/* Body + headlines both collapse to Inter in the HUD style */
+.text-body-sm { font-family: var(--font-body); font-size: 12px; line-height: 1.4; color: var(--text); }
+.text-body-md { font-family: var(--font-body); font-size: 13px; line-height: 1.5; color: var(--text); }
+.text-body-lg { font-family: var(--font-body); font-size: 14px; line-height: 1.5; color: var(--text); }
+.text-headline-sm { font-family: var(--font-body); font-size: 18px; font-weight: 600; color: var(--text); }
+.text-headline-md { font-family: var(--font-body); font-size: 22px; font-weight: 600; color: var(--text); }
+.text-headline-lg { font-family: var(--font-body); font-size: 28px; font-weight: 600; color: var(--text); letter-spacing: -0.3px; }

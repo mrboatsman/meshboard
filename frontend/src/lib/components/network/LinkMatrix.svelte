@@ -22,7 +22,7 @@
   let links = $state<LinkEntry[]>([]);
   let loading = $state(true);
   let error = $state<string | null>(null);
-  let tooltip = $state<{ x: number; y: number; from: string; to: string; snr: number | null; rssi: number | null; avg: number | null; hop: number | null; source: string | null; count: number } | null>(null);
+  let tooltip = $state<{ x: number; y: number; from: string; to: string; snr: number | null; rssi: number | null; avg: number | null; hop: number | null; source: string | null; count: number; hasLink: boolean } | null>(null);
   let highlightedNode = $state<string | null>(null);
 
   function resolveNodeName(nodeNum: number): string {
@@ -108,20 +108,19 @@
           .style('cursor', 'pointer');
 
         cell.on('mouseenter', (event: MouseEvent) => {
-          if (link) {
-            tooltip = {
-              x: event.clientX,
-              y: event.clientY,
-              from: fromNode.name,
-              to: toNode.name,
-              snr: link.snr,
-              rssi: link.rssi,
-              avg: link.avg_snr,
-              hop: link.hop_count,
-              source: link.source,
-              count: link.count,
-            };
-          }
+          tooltip = {
+            x: event.clientX,
+            y: event.clientY,
+            from: fromNode.name,
+            to: toNode.name,
+            snr: link?.snr ?? null,
+            rssi: link?.rssi ?? null,
+            avg: link?.avg_snr ?? null,
+            hop: link?.hop_count ?? null,
+            source: link?.source ?? null,
+            count: link?.count ?? 0,
+            hasLink: !!link,
+          };
         });
 
         cell.on('mousemove', (event: MouseEvent) => {
@@ -236,18 +235,22 @@
     >
       <div class="tooltip-row"><span class="tooltip-label">FROM</span> <span class="tooltip-value">{tooltip.from.toUpperCase()}</span></div>
       <div class="tooltip-row"><span class="tooltip-label">TO</span> <span class="tooltip-value">{tooltip.to.toUpperCase()}</span></div>
-      <div class="tooltip-row"><span class="tooltip-label">SNR</span> <span class="tooltip-value">{tooltip.snr != null ? `${tooltip.snr.toFixed(1)} dB` : '—'}</span></div>
-      {#if tooltip.rssi != null}
-        <div class="tooltip-row"><span class="tooltip-label">RSSI</span> <span class="tooltip-value">{tooltip.rssi} dBm</span></div>
+      {#if tooltip.hasLink}
+        <div class="tooltip-row"><span class="tooltip-label">SNR</span> <span class="tooltip-value">{tooltip.snr != null ? `${tooltip.snr.toFixed(1)} dB` : '—'}</span></div>
+        {#if tooltip.rssi != null}
+          <div class="tooltip-row"><span class="tooltip-label">RSSI</span> <span class="tooltip-value">{tooltip.rssi} dBm</span></div>
+        {/if}
+        <div class="tooltip-row"><span class="tooltip-label">AVG 24H</span> <span class="tooltip-value">{tooltip.avg != null ? `${tooltip.avg.toFixed(1)} dB` : '—'}</span></div>
+        {#if tooltip.hop != null}
+          <div class="tooltip-row"><span class="tooltip-label">HOPS</span> <span class="tooltip-value">{tooltip.hop}</span></div>
+        {/if}
+        {#if tooltip.source}
+          <div class="tooltip-row"><span class="tooltip-label">SOURCE</span> <span class="tooltip-value">{tooltip.source.toUpperCase()}</span></div>
+        {/if}
+        <div class="tooltip-row"><span class="tooltip-label">REPORTS</span> <span class="tooltip-value">{tooltip.count}</span></div>
+      {:else}
+        <div class="tooltip-row"><span class="tooltip-label">LINK</span> <span class="tooltip-value">NO DATA</span></div>
       {/if}
-      <div class="tooltip-row"><span class="tooltip-label">AVG 24H</span> <span class="tooltip-value">{tooltip.avg != null ? `${tooltip.avg.toFixed(1)} dB` : '—'}</span></div>
-      {#if tooltip.hop != null}
-        <div class="tooltip-row"><span class="tooltip-label">HOPS</span> <span class="tooltip-value">{tooltip.hop}</span></div>
-      {/if}
-      {#if tooltip.source}
-        <div class="tooltip-row"><span class="tooltip-label">SOURCE</span> <span class="tooltip-value">{tooltip.source.toUpperCase()}</span></div>
-      {/if}
-      <div class="tooltip-row"><span class="tooltip-label">REPORTS</span> <span class="tooltip-value">{tooltip.count}</span></div>
     </div>
   {/if}
 </div>

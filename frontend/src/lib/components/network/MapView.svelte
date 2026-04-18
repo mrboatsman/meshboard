@@ -49,6 +49,97 @@
   const TRACEROUTES_LAYER = 'traceroutes-lines';
   const TRAIL_SOURCE = 'trail';
   const TRAIL_LAYER = 'trail-line';
+  const FLOWS_SOURCE = 'flows';
+  const FLOWS_HALO_LAYER = 'flows-halo';
+  const FLOWS_DOT_LAYER = 'flows-dot';
+
+  // Per-flow animation state. Each dot advances along an N-hop path at a
+  // fixed per-hop speed so long traceroutes are visibly longer-lived than
+  // single-hop broadcasts. `startMs` is set on spawn; the RAF loop reads it.
+  interface ActiveFlow {
+    id: number;
+    kind: 'message' | 'telemetry' | 'position' | 'node_update' | 'traceroute';
+    coords: GeoJSON.Position[]; // [[lng,lat], ...] length >= 2
+    startMs: number;
+    durationMs: number;
+  }
+  const FLOW_HOP_MS = 1600;
+  let activeFlows: ActiveFlow[] = [];
+  let flowRaf: number | null = null;
+
+  function flowColor(kind: ActiveFlow['kind']): string {
+    switch (kind) {
+      case 'message':     return '#50e3a4'; // accent green — user-visible traffic
+      case 'traceroute':  return '#e884d8'; // magenta
+      case 'telemetry':   return '#6cc5ff'; // accent2
+      case 'position':    return '#ffb86b'; // alert/amber
+      case 'node_update': return '#c8d0d4'; // text
+    }
+  }
+
+  // Map a single 0..1 progress over the full path to an interpolated point
+  // plus the hop-segment index it falls within. Returns null past the end.
+  function pointOnPath(coords: GeoJSON.Position[], t: number): GeoJSON.Position | null {
+    if (t <= 0) return coords[0];
+    if (t >= 1) return coords[coords.length - 1];
+    const segs = coords.length - 1;
+    const scaled = t * segs;
+    const i = Math.floor(scaled);
+    const f = scaled - i;
+    const a = coords[i];
+    const b = coords[i + 1];
+    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  }
+
+  function flowsToGeoJson(now: number): GeoJSON.FeatureCollection<GeoJSON.Point> {
+    const features: GeoJSON.Feature<GeoJSON.Point>[] = [];
+    for (const f of activeFlows) {
+      const t = (now - f.startMs) / f.durationMs;
+      if (t < 0 || t > 1) continue;
+      const p = pointOnPath(f.coords, t);
+      if (!p) continue;
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: p },
+        properties: { kind: f.kind, t, color: flowColor(f.kind) },
+      });
+    }
+    return { type: 'FeatureCollection', features };
+  }
+
+  function tickFlows(): void {
+    if (!map || !ready) return;
+    const src = map.getSource(FLOWS_SOURCE) as GeoJSONSource | undefined;
+    if (!src) return;
+    const now = performance.now();
+    // Drop finished flows.
+    activeFlows = activeFlows.filter((f) => now - f.startMs <= f.durationMs);
+    src.setData(flowsToGeoJson(now));
+    if (activeFlows.length > 0) {
+      flowRaf = requestAnimationFrame(tickFlows);
+    } else {
+      flowRaf = null;
+    }
+  }
+
+  function spawnFlow(flow: { id: number; kind: ActiveFlow['kind']; path: number[] }): void {
+    const pos = mapState.latestPositions;
+    const coords: GeoJSON.Position[] = [];
+    for (const n of flow.path) {
+      const p = pos.get(n);
+      if (!p) continue;
+      coords.push([p.longitude, p.latitude]);
+    }
+    if (coords.length < 2) return;
+    activeFlows.push({
+      id: flow.id,
+      kind: flow.kind,
+      coords,
+      startMs: performance.now(),
+      durationMs: Math.max(900, (coords.length - 1) * FLOW_HOP_MS),
+    });
+    if (flowRaf == null) flowRaf = requestAnimationFrame(tickFlows);
+  }
 
   // Empty style — dark canvas. Real basemap arrives in a later task.
   // Basemap style: Protomaps "dark" theme against our backend-served PMTiles.
@@ -228,6 +319,19 @@
     linkSrc?.setData(linksToGeoJson());
     const trSrc = map.getSource(TRACEROUTES_SOURCE) as GeoJSONSource | undefined;
     trSrc?.setData(traceroutesToGeoJson());
+    updateVisibleNodeIds();
+  }
+
+  function updateVisibleNodeIds(): void {
+    if (!map || !ready) return;
+    const bounds = map.getBounds();
+    const next = new Set<number>();
+    for (const p of mapState.positionsList) {
+      if (bounds.contains([p.longitude, p.latitude])) {
+        next.add(p.node_num);
+      }
+    }
+    mapState.visibleNodeIds = next;
   }
 
   async function loadTrail(nodeNum: number | null) {
@@ -263,9 +367,13 @@
   // Drive feature-state `selected` so the dot highlights. Also clears when
   // the selection moves to a different node.
   let previouslySelected: number | null = null;
+  let selectedPulseMarker: maplibregl.Marker | null = null;
   $effect(() => {
-    if (!map || !ready) return;
-    if (previouslySelected !== null && previouslySelected !== selectedNode) {
+    const sel = selectedNode;
+    const positions = mapState.latestPositions;
+    const isReady = ready;
+    if (!map || !isReady) return;
+    if (previouslySelected !== null && previouslySelected !== sel) {
       try {
         map.setFeatureState(
           { source: NODES_SOURCE, id: previouslySelected },
@@ -275,10 +383,57 @@
         /* feature may no longer exist */
       }
     }
-    if (selectedNode !== null && mapState.latestPositions.has(selectedNode)) {
-      map.setFeatureState({ source: NODES_SOURCE, id: selectedNode }, { selected: true });
+    if (sel !== null && positions.has(sel)) {
+      map.setFeatureState({ source: NODES_SOURCE, id: sel }, { selected: true });
     }
-    previouslySelected = selectedNode;
+    previouslySelected = sel;
+
+    // Pulsing DOM marker for selected node.
+    selectedPulseMarker?.remove();
+    selectedPulseMarker = null;
+    if (sel !== null) {
+      const p = positions.get(sel);
+      if (p) {
+        // Outer element MUST NOT have CSS transform animations — MapLibre
+        // sets its transform to position the marker. Inner child animates.
+        const el = document.createElement('div');
+        el.className = 'selected-pulse';
+        const halo = document.createElement('div');
+        halo.className = 'selected-pulse-halo';
+        // Align pulse phase to wall clock so list row + map halo breathe
+        // in sync even though they mount at different moments.
+        halo.style.animationDelay = `-${Date.now() % 1800}ms`;
+        el.appendChild(halo);
+        selectedPulseMarker = new maplibregl.Marker({ element: el, anchor: 'center' })
+          .setLngLat([p.longitude, p.latitude])
+          .addTo(map);
+      }
+    }
+  });
+
+  // Mirror mapState.hoveredNode onto map feature-state `hover` so list-side
+  // hover (and map-side hover) both light up the same dot.
+  let previouslyHovered: number | null = null;
+  $effect(() => {
+    // Read reactive state FIRST so Svelte tracks deps even if map not ready yet.
+    const current = mapState.hoveredNode;
+    const positions = mapState.latestPositions;
+    const isReady = ready;
+    if (!map || !isReady) return;
+    if (previouslyHovered !== null && previouslyHovered !== current) {
+      try {
+        map.setFeatureState(
+          { source: NODES_SOURCE, id: previouslyHovered },
+          { hover: false },
+        );
+      } catch {
+        /* feature may no longer exist */
+      }
+    }
+    if (current !== null && positions.has(current)) {
+      map.setFeatureState({ source: NODES_SOURCE, id: current }, { hover: true });
+    }
+    previouslyHovered = current;
   });
 
   // Live activity glow: whenever mapState.pulse() fires, flash the node for ~800ms.
@@ -301,6 +456,14 @@
       }
     }, 150);
     return () => clearTimeout(t);
+  });
+
+  // Directional flow animation: consume mapState.lastFlow on every tick.
+  $effect(() => {
+    void mapState.flowTick;
+    const flow = mapState.lastFlow;
+    if (!map || !ready || !flow || !mapState.showFlows) return;
+    spawnFlow({ id: flow.id, kind: flow.kind, path: flow.path });
   });
 
   interface SavedView {
@@ -428,20 +591,52 @@
         paint: {
           'circle-radius': [
             'case',
+            ['boolean', ['feature-state', 'hover'], false], 16,
             ['boolean', ['feature-state', 'hot'], false], 22,
             7,
           ],
-          'circle-color': roleColorExpr,
+          'circle-color': [
+            'case',
+            ['boolean', ['feature-state', 'hover'], false], '#FFFFFF',
+            roleColorExpr,
+          ],
           'circle-opacity': [
             'case',
+            ['boolean', ['feature-state', 'hover'], false], 0.3,
             ['boolean', ['feature-state', 'hot'], false], 0.35,
             0,
           ],
           'circle-blur': 0.6,
           'circle-stroke-width': 0,
           // Gentle swell in ~400ms, slow fade over ~1s.
-          'circle-radius-transition': { duration: 450 },
-          'circle-opacity-transition': { duration: 1000 },
+          'circle-radius-transition': { duration: 220 },
+          'circle-opacity-transition': { duration: 220 },
+        },
+      });
+
+      // Flow animation: traveling dots with a soft halo.
+      map.addSource(FLOWS_SOURCE, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: FLOWS_HALO_LAYER,
+        type: 'circle',
+        source: FLOWS_SOURCE,
+        paint: {
+          'circle-radius': 10,
+          'circle-color': ['get', 'color'],
+          'circle-opacity': ['interpolate', ['linear'], ['get', 't'], 0, 0.15, 0.2, 0.35, 0.9, 0.15, 1, 0],
+          'circle-blur': 0.6,
+          'circle-stroke-width': 0,
+        },
+      });
+      map.addLayer({
+        id: FLOWS_DOT_LAYER,
+        type: 'circle',
+        source: FLOWS_SOURCE,
+        paint: {
+          'circle-radius': 3.2,
+          'circle-color': ['get', 'color'],
+          'circle-opacity': ['interpolate', ['linear'], ['get', 't'], 0, 0.8, 0.1, 1, 0.9, 1, 1, 0],
+          'circle-stroke-width': 0,
         },
       });
 
@@ -452,23 +647,24 @@
         paint: {
           'circle-radius': [
             'case',
-            ['boolean', ['feature-state', 'selected'], false], 10,
+            ['boolean', ['feature-state', 'hover'], false], 12,
             7,
           ],
           'circle-color': roleColorExpr,
           'circle-stroke-width': [
             'case',
-            ['boolean', ['feature-state', 'selected'], false], 3,
+            ['boolean', ['feature-state', 'hover'], false], 3,
             2,
           ],
           'circle-stroke-color': [
             'case',
-            ['boolean', ['feature-state', 'selected'], false], '#FFFFFF',
+            ['boolean', ['feature-state', 'hover'], false], '#FFFFFF',
             '#10141a',
           ],
           'circle-radius-transition': { duration: 180 },
           'circle-stroke-width-transition': { duration: 180 },
           'circle-stroke-color-transition': { duration: 180 },
+          'circle-color-transition': { duration: 180 },
         },
       });
 
@@ -483,6 +679,14 @@
       });
       map.on('mouseleave', NODES_LAYER, () => {
         if (map) map.getCanvas().style.cursor = '';
+        if (mapState.hoveredNode !== null) mapState.hoveredNode = null;
+      });
+      map.on('mousemove', NODES_LAYER, (e) => {
+        const f = e.features?.[0];
+        const nodeNum = f?.properties?.node_num as number | undefined;
+        if (typeof nodeNum === 'number' && mapState.hoveredNode !== nodeNum) {
+          mapState.hoveredNode = nodeNum;
+        }
       });
 
       ready = true;
@@ -504,10 +708,16 @@
     // (including zoom/rotate), so this keeps localStorage writes infrequent.
     map.on('moveend', () => {
       if (map) saveView(map);
+      updateVisibleNodeIds();
     });
   });
 
   onDestroy(() => {
+    if (flowRaf != null) cancelAnimationFrame(flowRaf);
+    flowRaf = null;
+    activeFlows = [];
+    selectedPulseMarker?.remove();
+    selectedPulseMarker = null;
     map?.remove();
     map = null;
   });
@@ -520,6 +730,43 @@
     width: 100%;
     height: 100%;
     min-height: 0;
+  }
+
+  :global(.selected-pulse) {
+    width: 0;
+    height: 0;
+    pointer-events: none;
+    position: relative;
+  }
+  :global(.selected-pulse-halo) {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 28px;
+    height: 28px;
+    margin-top: -14px;
+    margin-left: -14px;
+    border-radius: 50%;
+    background: radial-gradient(
+      circle,
+      rgba(232, 132, 216, 1) 0%,
+      rgba(232, 132, 216, 0.95) 25%,
+      rgba(232, 132, 216, 0.7) 45%,
+      rgba(232, 132, 216, 0.35) 65%,
+      rgba(232, 132, 216, 0) 80%
+    );
+    filter: drop-shadow(0 0 14px rgba(232, 132, 216, 0.95));
+    animation: selected-pulse-halo 1.8s ease-in-out infinite;
+  }
+  @keyframes selected-pulse-halo {
+    0%, 100% {
+      transform: scale(0.9);
+      opacity: 1;
+    }
+    50% {
+      transform: scale(1.4);
+      opacity: 0.85;
+    }
   }
 
   /* Tone MapLibre's default controls toward the command-center palette. */

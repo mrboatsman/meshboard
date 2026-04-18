@@ -1,58 +1,34 @@
 :root {
-  /* Surface Hierarchy */
-  --surface: #10141a;
-  --surface-dim: #10141a;
-  --surface-bright: #353940;
-  --surface-container-lowest: #0a0e14;
-  --surface-container-low: #181c22;
-  --surface-container: #1c2026;
-  --surface-container-high: #262a31;
-  --surface-container-highest: #31353c;
+  /* HUD surface hierarchy */
+  --bg: #07090a;
+  --panel: #0d1113;
+  --panel-hi: #121719;
+  --border: #1d2428;
+  --border-hi: #2a343a;
 
-  /* Primary (Lime Green) */
-  --primary: #ebffe2;
-  --primary-container: #00ff41;
-  --primary-fixed: #72ff70;
-  --primary-fixed-dim: #00e639;
-  --on-primary: #003907;
-  --on-primary-container: #007117;
-  --inverse-primary: #006e16;
+  /* Text */
+  --text: #c8d0d4;
+  --text-dim: #7a868d;
+  --text-mute: #4a5459;
 
-  /* Secondary (Electric Blue) */
-  --secondary: #a2e7ff;
-  --secondary-container: #00d2fd;
-  --on-secondary: #003642;
-  --on-secondary-container: #005669;
+  /* Accents */
+  --accent: #50e3a4;
+  --accent-2: #6cc5ff;
+  --alert: #ffb86b;
+  --critical: #ff7a7a;
+  --magenta: #e884d8;
 
-  /* Tertiary (Amber) */
-  --tertiary: #fff8f2;
-  --tertiary-container: #ffd792;
-  --on-tertiary: #412d00;
-  --on-tertiary-container: #7f5a00;
-
-  /* Error */
-  --error: #ffb4ab;
-  --error-container: #93000a;
-  --on-error: #690005;
-
-  /* Text / On-surface */
-  --on-surface: #dfe2eb;
-  --on-surface-variant: #b9ccb2;
-  --on-background: #dfe2eb;
-  --inverse-surface: #dfe2eb;
-  --inverse-on-surface: #2d3137;
-
-  /* Outline */
-  --outline: #84967e;
-  --outline-variant: #3b4b37;
-
-  /* Surface tint (for ambient glow) */
-  --surface-tint: #00e639;
+  /* Misc */
+  --offline: #3a3f42;
+  --grid: #1a2023;
+  --axis: #66717a;
+  --map-bg: #080b0c;
+  --map-street: #161d20;
+  --map-water: #112023;
 
   /* Typography */
-  --font-headline: 'Space Grotesk', system-ui, sans-serif;
-  --font-body: 'Inter', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', 'SF Mono', 'Menlo', monospace;
+  --font-body: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', Menlo, monospace;
 
   /* Spacing (8px base) */
   --space-1: 4px;
@@ -66,7 +42,42 @@
   --space-12: 48px;
   --space-16: 64px;
 
-  /* Border radius — ALL 0px per design system */
+  /* Zero radius everywhere. Keep full for rare circular gauges. */
   --radius: 0px;
-  --radius-full: 9999px; /* only for circular gauges */
+  --radius-full: 9999px;
+
+  /* Legacy alias — a few components still reference these. */
+  --surface: var(--bg);
+  --surface-dim: var(--bg);
+  --surface-container-lowest: var(--bg);
+  --surface-container-low: var(--panel);
+  --surface-container: var(--panel);
+  --surface-container-high: var(--panel-hi);
+  --surface-container-highest: var(--panel-hi);
+  --surface-bright: var(--border-hi);
+  --on-surface: var(--text);
+  --on-surface-variant: var(--text-dim);
+  --on-background: var(--text);
+  --outline: var(--border);
+  --outline-variant: var(--border);
+  --primary: var(--accent);
+  --primary-container: var(--accent);
+  --primary-fixed: var(--accent);
+  --primary-fixed-dim: var(--accent);
+  --on-primary: var(--bg);
+  --on-primary-container: var(--bg);
+  --secondary: var(--accent-2);
+  --secondary-container: var(--accent-2);
+  --on-secondary: var(--bg);
+  --on-secondary-container: var(--bg);
+  --tertiary-container: var(--alert);
+  --on-tertiary-container: var(--bg);
+  --error: var(--critical);
+  --error-container: var(--critical);
+  --on-error: var(--bg);
+  --surface-tint: var(--accent);
+  --inverse-surface: var(--text);
+  --inverse-on-surface: var(--bg);
+  --inverse-primary: var(--accent);
+  --font-headline: var(--font-body);
 }

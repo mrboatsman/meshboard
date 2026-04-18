@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getConnection, getMap, getWs } from '$lib/stores/context';
   import Button from '$lib/components/shared/Button.svelte';
+  import Panel from '$lib/components/hud/Panel.svelte';
 
   import { onMount, onDestroy } from 'svelte';
 
@@ -20,6 +21,7 @@
   // IRC settings
   let ircEnabled = $state(true);
   let ircPort = $state(6667);
+  let ircRequireAuth = $state(false);
   let ircSaving = $state(false);
   let ircSaved = $state(false);
   let ircError = $state<string | null>(null);
@@ -38,6 +40,133 @@
   let transportSaving = $state(false);
   let transportSaved = $state(false);
   let transportError = $state<string | null>(null);
+
+  // API tokens
+  interface ApiToken {
+    id: number;
+    label: string;
+    token_prefix: string;
+    scopes: string[];
+    channels: number[] | null;
+    created_at: string;
+    last_used_at: string | null;
+    revoked_at: string | null;
+  }
+
+  let tokens = $state<ApiToken[]>([]);
+  let tokensError = $state<string | null>(null);
+  let newTokenLabel = $state('');
+  let newTokenScopes = $state<Record<'read' | 'send' | 'admin', boolean>>({
+    read: true,
+    send: true,
+    admin: false,
+  });
+  let newTokenChannelsStr = $state('');
+  let newTokenCreating = $state(false);
+  let createdPlaintext = $state<string | null>(null);
+  let createdCopied = $state(false);
+
+  async function loadTokens() {
+    tokensError = null;
+    try {
+      const res = await fetch(`${API_BASE}/api/tokens`);
+      if (res.ok) {
+        const { data } = await res.json();
+        tokens = data;
+      }
+    } catch (e) {
+      tokensError = `${e}`;
+    }
+  }
+
+  async function createToken() {
+    tokensError = null;
+    const label = newTokenLabel.trim();
+    if (!label) {
+      tokensError = 'Label is required';
+      return;
+    }
+    const scopes = (['read', 'send', 'admin'] as const).filter((s) => newTokenScopes[s]);
+    if (scopes.length === 0) {
+      tokensError = 'At least one scope is required';
+      return;
+    }
+    let channels: number[] | null = null;
+    const chRaw = newTokenChannelsStr.trim();
+    if (chRaw.length > 0) {
+      const parsed = chRaw
+        .split(',')
+        .map((s) => parseInt(s.trim(), 10))
+        .filter((n) => Number.isFinite(n) && n >= 0);
+      channels = parsed;
+    }
+
+    newTokenCreating = true;
+    try {
+      const res = await fetch(`${API_BASE}/api/tokens`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label, scopes, channels }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        tokensError = body.error ?? `HTTP ${res.status}`;
+        return;
+      }
+      const { data } = await res.json();
+      createdPlaintext = data.plaintext;
+      newTokenLabel = '';
+      newTokenChannelsStr = '';
+      await loadTokens();
+    } catch (e) {
+      tokensError = `${e}`;
+    } finally {
+      newTokenCreating = false;
+    }
+  }
+
+  async function revokeToken(id: number) {
+    if (!confirm('Revoke this token? Any bot using it will stop working.')) return;
+    tokensError = null;
+    try {
+      const res = await fetch(`${API_BASE}/api/tokens/${id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        tokensError = body.error ?? `HTTP ${res.status}`;
+        return;
+      }
+      await loadTokens();
+    } catch (e) {
+      tokensError = `${e}`;
+    }
+  }
+
+  async function copyCreatedToken() {
+    if (!createdPlaintext) return;
+    try {
+      await navigator.clipboard.writeText(createdPlaintext);
+      createdCopied = true;
+      setTimeout(() => (createdCopied = false), 2000);
+    } catch {
+      /* clipboard denied */
+    }
+  }
+
+  function dismissCreatedToken() {
+    createdPlaintext = null;
+    createdCopied = false;
+  }
+
+  function formatChannels(ch: number[] | null): string {
+    if (ch === null) return 'all';
+    if (ch.length === 0) return 'none';
+    return ch.map((n) => `#${n}`).join(', ');
+  }
+
+  function formatTimestamp(ts: string | null): string {
+    if (!ts) return '—';
+    return new Date(ts).toLocaleString();
+  }
 
   // Nicklist cleanup settings (IRC NAMES pruning)
   let nicklistEnabled = $state(true);
@@ -66,6 +195,7 @@
         const { data } = await ircRes.json();
         ircEnabled = data.enabled;
         ircPort = data.port;
+        ircRequireAuth = data.require_auth ?? false;
       }
       if (trRes.ok) {
         const { data } = await trRes.json();
@@ -84,6 +214,7 @@
     } catch {
       // Backend not reachable
     }
+    await loadTokens();
   });
 
   async function saveTracerouteConfig() {
@@ -97,10 +228,13 @@
       });
       if (res.ok) {
         tracerouteSaved = true;
-        setTimeout(() => tracerouteSaved = false, 3000);
+        setTimeout(() => (tracerouteSaved = false), 3000);
       }
-    } catch { /* */ }
-    finally { tracerouteSaving = false; }
+    } catch {
+      /* */
+    } finally {
+      tracerouteSaving = false;
+    }
   }
 
   async function saveIrcConfig() {
@@ -111,11 +245,15 @@
       const res = await fetch(`${API_BASE}/api/irc/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: ircEnabled, port: ircPort }),
+        body: JSON.stringify({
+          enabled: ircEnabled,
+          port: ircPort,
+          require_auth: ircRequireAuth,
+        }),
       });
       if (res.ok) {
         ircSaved = true;
-        setTimeout(() => ircSaved = false, 3000);
+        setTimeout(() => (ircSaved = false), 3000);
       } else {
         const body = await res.json().catch(() => ({}));
         ircError = body.error ?? 'Failed to save';
@@ -139,7 +277,7 @@
       });
       if (res.ok) {
         tcpProxySaved = true;
-        setTimeout(() => tcpProxySaved = false, 3000);
+        setTimeout(() => (tcpProxySaved = false), 3000);
       } else {
         const body = await res.json().catch(() => ({}));
         tcpProxyError = body.error ?? 'Failed to save';
@@ -162,10 +300,13 @@
       });
       if (res.ok) {
         nicklistSaved = true;
-        setTimeout(() => nicklistSaved = false, 3000);
+        setTimeout(() => (nicklistSaved = false), 3000);
       }
-    } catch { /* */ }
-    finally { nicklistSaving = false; }
+    } catch {
+      /* */
+    } finally {
+      nicklistSaving = false;
+    }
   }
 
   async function saveTransportConfig() {
@@ -224,10 +365,13 @@
       const res = await fetch(`${API_BASE}/api/nicklist/cleanup`, { method: 'POST' });
       if (res.ok) {
         nicklistCleaned = true;
-        setTimeout(() => nicklistCleaned = false, 3000);
+        setTimeout(() => (nicklistCleaned = false), 3000);
       }
-    } catch { /* */ }
-    finally { nicklistCleaning = false; }
+    } catch {
+      /* */
+    } finally {
+      nicklistCleaning = false;
+    }
   }
 
   async function handleScan() {
@@ -256,7 +400,7 @@
   }
 
   const selectedDevice = $derived(
-    connection.devices.find(d => d.id === selectedDeviceId)
+    connection.devices.find((d) => d.id === selectedDeviceId),
   );
 
   // --- Basemap (PMTiles) settings ---
@@ -283,8 +427,6 @@
   let tileProgress = $state<TileProgress | null>(null);
   let tileError = $state<string | null>(null);
 
-  // Defaults — operator fills this in. Protomaps daily build URLs look like
-  // `https://build.protomaps.com/YYYYMMDD.pmtiles`.
   let tileSourceUrl = $state('');
   let tileMinLon = $state(10.0);
   let tileMinLat = $state(55.0);
@@ -319,7 +461,6 @@
     }
   }
 
-  /** Snap the bbox inputs to the bounding box of all known node positions. */
   function useBboxFromNodes() {
     const pts = mapState.positionsList;
     if (pts.length === 0) {
@@ -387,7 +528,6 @@
     uploading = true;
     uploadPct = 0;
     try {
-      // Use XHR for upload-progress reporting; fetch() doesn't expose it.
       await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', `${API_BASE}/api/map/tiles/upload`);
@@ -417,9 +557,6 @@
       : 0,
   );
 
-  /** pmtiles CLI one-liner that mirrors the form's current bbox + zoom — so the
-   *  operator can run the same extraction on a 64-bit host, then upload the
-   *  resulting file. */
   const extractCommand = $derived(() => {
     const url = tileSourceUrl.trim() || 'https://build.protomaps.com/YYYYMMDD.pmtiles';
     const bbox = `${tileMinLon},${tileMinLat},${tileMaxLon},${tileMaxLat}`;
@@ -437,7 +574,6 @@
     }
   }
 
-  // Live progress via WS
   const unsubscribeTileProgress = ws.on('tile_download_progress', (data) => {
     tileProgress = data as TileProgress;
     if (tileProgress.phase === 'done' || tileProgress.phase === 'cancelled') {
@@ -457,1032 +593,980 @@
 </script>
 
 <div class="page">
-  <h1 class="text-headline-lg">SYSTEM_CONFIG</h1>
-
-  <!-- Transport selection — BLE or TCP, never both. -->
-  <section class="card">
-    <div class="card-header">
-      <h2 class="text-label-lg">TRANSPORT</h2>
-      <div class="status-row">
-        <span class="text-body-sm status-label">{transportMode.toUpperCase()}</span>
-      </div>
-    </div>
-    <p class="text-body-sm hint">
-      Choose how the backend reaches its Meshtastic node. Only one transport is
-      active at a time; changes take effect after a backend restart.
-    </p>
-    <div class="irc-form">
-      <div class="transport-tabs">
-        <button
-          class="tab"
-          class:active={transportMode === 'ble'}
-          onclick={() => (transportMode = 'ble')}
-        >
-          BLUETOOTH
-        </button>
-        <button
-          class="tab"
-          class:active={transportMode === 'tcp'}
-          onclick={() => (transportMode = 'tcp')}
-        >
-          TCP
-        </button>
-      </div>
-      {#if transportMode === 'tcp'}
-        <div class="field-row">
-          <label class="text-label-sm" for="tcp-host">HOST</label>
-          <input
-            id="tcp-host"
-            type="text"
-            class="text-input text-mono"
-            placeholder="192.168.1.42"
-            bind:value={tcpHost}
-          />
+  <div class="stack">
+    <!-- Transport selection -->
+    <Panel title="TRANSPORT" idx="01" sub={transportMode.toUpperCase()}>
+      <p class="hint">
+        Choose how the backend reaches its Meshtastic node. Only one transport is
+        active at a time; changes take effect after a backend restart.
+      </p>
+      <div class="form">
+        <div class="tabs">
+          <button class="tab" class:on={transportMode === 'ble'} onclick={() => (transportMode = 'ble')}>BLUETOOTH</button>
+          <button class="tab" class:on={transportMode === 'tcp'} onclick={() => (transportMode = 'tcp')}>TCP</button>
         </div>
-        <div class="field-row">
-          <label class="text-label-sm" for="tcp-port-conn">PORT</label>
-          <input
-            id="tcp-port-conn"
-            type="number"
-            min="1"
-            max="65535"
-            class="port-input text-mono"
-            bind:value={tcpPort}
-          />
-        </div>
-      {/if}
-      <div class="irc-actions">
-        <Button variant="primary" onclick={saveTransportConfig} disabled={transportSaving}>
-          {transportSaving ? 'SAVING...' : 'SAVE'}
-        </Button>
         {#if transportMode === 'tcp'}
-          <Button variant="secondary" onclick={connectTcp}>CONNECT</Button>
-        {/if}
-        {#if transportSaved}
-          <span class="save-ok text-label-sm">SAVED — RESTART BACKEND TO APPLY</span>
-        {/if}
-      </div>
-      {#if transportError}
-        <div class="irc-error text-body-sm">{transportError}</div>
-      {/if}
-    </div>
-  </section>
-
-  {#if connection.isConnected}
-    <!-- Connected state -->
-    <section class="card">
-      <div class="card-header">
-        <h2 class="text-label-lg">ACTIVE CONNECTION</h2>
-        <div class="status-row">
-          <span class="status-dot connected"></span>
-          <span class="text-body-sm status-label">CONNECTED</span>
-        </div>
-      </div>
-
-      <div class="connected-info">
-        <div class="info-row">
-          <span class="text-label-sm">DEVICE</span>
-          <span class="text-mono value">{connection.status.device_name ?? 'Unknown'}</span>
-        </div>
-        {#if connection.status.device_id}
-          <div class="info-row">
-            <span class="text-label-sm">ID</span>
-            <span class="text-mono value id-text">{connection.status.device_id}</span>
+          <div class="field-row">
+            <label for="tcp-host">HOST</label>
+            <input id="tcp-host" type="text" class="input" placeholder="192.168.1.42" bind:value={tcpHost} />
           </div>
-        {/if}
-        {#if connection.status.connected_since}
-          <div class="info-row">
-            <span class="text-label-sm">UPTIME</span>
-            <span class="text-mono value">{new Date(connection.status.connected_since).toLocaleString()}</span>
+          <div class="field-row">
+            <label for="tcp-port-conn">PORT</label>
+            <input id="tcp-port-conn" type="number" min="1" max="65535" class="input narrow" bind:value={tcpPort} />
           </div>
         {/if}
         <div class="actions">
-          <Button variant="secondary" onclick={handleDisconnect}>DISCONNECT</Button>
+          <Button variant="primary" onclick={saveTransportConfig} disabled={transportSaving}>
+            {transportSaving ? 'SAVING...' : 'SAVE'}
+          </Button>
+          {#if transportMode === 'tcp'}
+            <Button variant="secondary" onclick={connectTcp}>CONNECT</Button>
+          {/if}
+          {#if transportSaved}
+            <span class="save-ok">SAVED — RESTART BACKEND TO APPLY</span>
+          {/if}
         </div>
-        <p class="hint text-body-sm">Disconnecting clears the saved device. You will need to re-pair on next startup.</p>
+        {#if transportError}<div class="err">{transportError}</div>{/if}
       </div>
-    </section>
+    </Panel>
 
-  {:else if connection.status.state === 'reconnecting'}
-    <!-- Reconnecting state -->
-    <section class="card">
-      <div class="card-header">
-        <h2 class="text-label-lg">RECONNECTING</h2>
-        <div class="status-row">
-          <span class="status-dot reconnecting"></span>
-          <span class="text-body-sm status-label">ATTEMPT {connection.status.reconnect_attempts}</span>
-        </div>
-      </div>
-      <p class="text-body-sm hint">The backend is reconnecting to the previously paired device. This happens automatically.</p>
-      <div class="actions">
-        <Button variant="secondary" onclick={handleDisconnect}>CANCEL &amp; FORGET DEVICE</Button>
-      </div>
-    </section>
-
-  {:else if selectedDeviceId}
-    <!-- Device selected — confirm + optional PIN -->
-    <section class="card">
-      <div class="card-header">
-        <h2 class="text-label-lg">PAIR DEVICE</h2>
-      </div>
-
-      <div class="pair-form">
-        <div class="info-row">
-          <span class="text-label-sm">DEVICE</span>
-          <span class="text-mono value">{selectedDevice?.name ?? 'Unknown'}</span>
-        </div>
-        <div class="info-row">
-          <span class="text-label-sm">ID</span>
-          <span class="text-mono value id-text">{selectedDeviceId}</span>
-        </div>
-        {#if selectedDevice?.rssi != null}
+    {#if connection.isConnected}
+      <Panel title="ACTIVE.CONNECTION" idx="02">
+        {#snippet right()}<span class="accent">● CONNECTED</span>{/snippet}
+        <div class="form">
           <div class="info-row">
-            <span class="text-label-sm">SIGNAL</span>
-            <span class="text-mono value">{formatRssi(selectedDevice.rssi)}</span>
+            <span class="k">DEVICE</span>
+            <span class="v">{connection.status.device_name ?? 'Unknown'}</span>
           </div>
-        {/if}
-
-        <div class="pin-section">
-          <label class="text-label-sm" for="pin-input">PIN CODE (IF REQUIRED)</label>
-          <input
-            id="pin-input"
-            type="text"
-            class="pin-input text-mono"
-            placeholder="000000"
-            maxlength="6"
-            inputmode="numeric"
-            bind:value={pin}
-          />
-        </div>
-
-        <div class="pair-actions">
-          <Button variant="secondary" onclick={() => selectedDeviceId = null}>BACK</Button>
-          <Button variant="primary" onclick={handleConnect}>CONNECT</Button>
-        </div>
-      </div>
-    </section>
-
-  {:else if transportMode === 'ble'}
-    <!-- No device — scan and select (BLE only) -->
-    <section class="card">
-      <div class="card-header">
-        <h2 class="text-label-lg">BLUETOOTH DEVICE</h2>
-        <div class="status-row">
-          <span class="status-dot"></span>
-          <span class="text-body-sm status-label">NOT CONNECTED</span>
-        </div>
-      </div>
-
-      <p class="text-body-sm hint">Scan for nearby Meshtastic devices and select one to pair with. The backend will remember the device and auto-connect on restart.</p>
-
-      <div class="actions">
-        <Button variant="primary" onclick={handleScan} disabled={connection.scanning}>
-          {connection.scanning ? 'SCANNING...' : 'SCAN FOR DEVICES'}
-        </Button>
-      </div>
-
-      {#if connection.scanning}
-        <p class="scan-status text-mono">// SCANNING FOR MESHTASTIC DEVICES (10S)...</p>
-      {/if}
-
-      {#if connection.devices.length > 0}
-        <div class="device-list">
-          <div class="device-list-header">
-            <span class="text-label-sm">DEVICE</span>
-            <span class="text-label-sm">SIGNAL</span>
-            <span></span>
+          {#if connection.status.device_id}
+            <div class="info-row">
+              <span class="k">ID</span>
+              <span class="v id">{connection.status.device_id}</span>
+            </div>
+          {/if}
+          {#if connection.status.connected_since}
+            <div class="info-row">
+              <span class="k">UPTIME</span>
+              <span class="v">{new Date(connection.status.connected_since).toLocaleString()}</span>
+            </div>
+          {/if}
+          <div class="actions">
+            <Button variant="secondary" onclick={handleDisconnect}>DISCONNECT</Button>
           </div>
-          {#each connection.devices as device}
-            <button class="device-row" onclick={() => selectDevice(device.id)}>
-              <div class="device-info">
-                <span class="device-name text-body-md">{device.name ?? 'Unknown Device'}</span>
-                <span class="device-id text-mono">{device.id}</span>
-              </div>
-              <span class="text-mono rssi">{formatRssi(device.rssi)}</span>
-              <span class="select-arrow text-label-sm">SELECT &gt;</span>
-            </button>
-          {/each}
+          <p class="hint">Disconnecting clears the saved device. You will need to re-pair on next startup.</p>
         </div>
-      {:else if !connection.scanning}
-        <p class="no-devices text-mono">// NO DEVICES FOUND</p>
-      {/if}
-    </section>
+      </Panel>
+    {:else if connection.status.state === 'reconnecting'}
+      <Panel title="RECONNECTING" idx="02">
+        {#snippet right()}<span class="alert">ATTEMPT {connection.status.reconnect_attempts}</span>{/snippet}
+        <p class="hint">The backend is reconnecting to the previously paired device. This happens automatically.</p>
+        <div class="actions">
+          <Button variant="secondary" onclick={handleDisconnect}>CANCEL &amp; FORGET DEVICE</Button>
+        </div>
+      </Panel>
+    {:else if selectedDeviceId}
+      <Panel title="PAIR.DEVICE" idx="02">
+        <div class="form">
+          <div class="info-row">
+            <span class="k">DEVICE</span>
+            <span class="v">{selectedDevice?.name ?? 'Unknown'}</span>
+          </div>
+          <div class="info-row">
+            <span class="k">ID</span>
+            <span class="v id">{selectedDeviceId}</span>
+          </div>
+          {#if selectedDevice?.rssi != null}
+            <div class="info-row">
+              <span class="k">SIGNAL</span>
+              <span class="v">{formatRssi(selectedDevice.rssi)}</span>
+            </div>
+          {/if}
 
-    <section class="card">
-      <div class="card-header">
-        <h2 class="text-label-lg">NOTES</h2>
-      </div>
-      <ul class="notes">
-        <li class="text-body-sm">Disconnect the Meshtastic phone app first — only one BLE client at a time.</li>
-        <li class="text-body-sm">On macOS, grant Bluetooth permission to your terminal in System Settings.</li>
-        <li class="text-body-sm">Once paired, the backend reconnects automatically on restart.</li>
-      </ul>
-    </section>
-  {/if}
-
-  <!-- Auto-Traceroute Settings -->
-  <section class="card">
-    <div class="card-header">
-      <h2 class="text-label-lg">AUTO TRACEROUTE</h2>
-      <div class="status-row">
-        <span class="status-dot" class:connected={tracerouteEnabled}></span>
-        <span class="text-body-sm status-label">{tracerouteEnabled ? 'ENABLED' : 'DISABLED'}</span>
-      </div>
-    </div>
-
-    <p class="text-body-sm hint">
-      Periodically sends traceroute requests to all active nodes to map mesh topology and link quality.
-      Runs every 30 minutes with 10 second spacing between nodes to avoid flooding.
-    </p>
-
-    <div class="irc-form">
-      <div class="toggle-row">
-        <label class="text-label-sm" for="tr-enabled">ENABLED</label>
-        <button
-          id="tr-enabled"
-          class="toggle-switch"
-          class:on={tracerouteEnabled}
-          onclick={() => tracerouteEnabled = !tracerouteEnabled}
-          aria-label="Toggle auto traceroute"
-        >
-          <span class="toggle-knob"></span>
-        </button>
-      </div>
-
-      <div class="irc-actions">
-        <Button variant="primary" onclick={saveTracerouteConfig} disabled={tracerouteSaving}>
-          {tracerouteSaving ? 'SAVING...' : 'SAVE'}
-        </Button>
-        {#if tracerouteSaved}
-          <span class="save-ok text-label-sm">SAVED</span>
+          <div class="pin-section">
+            <label for="pin-input">PIN CODE (IF REQUIRED)</label>
+            <input
+              id="pin-input"
+              type="text"
+              class="input pin"
+              placeholder="000000"
+              maxlength="6"
+              inputmode="numeric"
+              bind:value={pin}
+            />
+          </div>
+          <div class="actions">
+            <Button variant="secondary" onclick={() => (selectedDeviceId = null)}>BACK</Button>
+            <Button variant="primary" onclick={handleConnect}>CONNECT</Button>
+          </div>
+        </div>
+      </Panel>
+    {:else if transportMode === 'ble'}
+      <Panel title="BLUETOOTH.DEVICE" idx="02" sub="NOT CONNECTED">
+        <p class="hint">
+          Scan for nearby Meshtastic devices and select one to pair with. The backend will remember the device and
+          auto-connect on restart.
+        </p>
+        <div class="actions">
+          <Button variant="primary" onclick={handleScan} disabled={connection.scanning}>
+            {connection.scanning ? 'SCANNING...' : 'SCAN FOR DEVICES'}
+          </Button>
+        </div>
+        {#if connection.scanning}
+          <p class="scan-status">// SCANNING FOR MESHTASTIC DEVICES (10S)...</p>
         {/if}
-      </div>
-    </div>
-  </section>
-
-  <!-- IRC Gateway Settings -->
-  <section class="card">
-    <div class="card-header">
-      <h2 class="text-label-lg">IRC GATEWAY</h2>
-      <div class="status-row">
-        <span class="status-dot" class:connected={ircEnabled}></span>
-        <span class="text-body-sm status-label">{ircEnabled ? 'ENABLED' : 'DISABLED'}</span>
-      </div>
-    </div>
-
-    <p class="text-body-sm hint">
-      The IRC gateway lets you connect with any IRC client (irssi, weechat, HexChat) to chat on the mesh.
-      Meshtastic channels map to IRC channels, nodes appear as users.
-    </p>
-
-    <div class="irc-form">
-      <div class="toggle-row">
-        <label class="text-label-sm" for="irc-enabled">ENABLED</label>
-        <button
-          id="irc-enabled"
-          class="toggle-switch"
-          class:on={ircEnabled}
-          onclick={() => ircEnabled = !ircEnabled}
-          aria-label="Toggle IRC gateway"
-        >
-          <span class="toggle-knob"></span>
-        </button>
-      </div>
-
-      <div class="field-row">
-        <label class="text-label-sm" for="irc-port">PORT</label>
-        <input
-          id="irc-port"
-          type="number"
-          class="port-input text-mono"
-          min="1024"
-          max="65535"
-          bind:value={ircPort}
-          disabled={!ircEnabled}
-        />
-      </div>
-
-      <div class="irc-actions">
-        <Button variant="primary" onclick={saveIrcConfig} disabled={ircSaving}>
-          {ircSaving ? 'SAVING...' : 'SAVE'}
-        </Button>
-        {#if ircSaved}
-          <span class="save-ok text-label-sm">SAVED — RESTART BACKEND TO APPLY</span>
+        {#if connection.devices.length > 0}
+          <div class="device-list">
+            <div class="device-list-head">
+              <span>DEVICE</span>
+              <span>SIGNAL</span>
+              <span></span>
+            </div>
+            {#each connection.devices as device (device.id)}
+              <button class="device-row" onclick={() => selectDevice(device.id)}>
+                <div class="device-info">
+                  <span class="device-name">{device.name ?? 'Unknown Device'}</span>
+                  <span class="device-id">{device.id}</span>
+                </div>
+                <span class="rssi">{formatRssi(device.rssi)}</span>
+                <span class="select-arrow">SELECT ›</span>
+              </button>
+            {/each}
+          </div>
+        {:else if !connection.scanning}
+          <p class="empty">// NO DEVICES FOUND</p>
         {/if}
-      </div>
+      </Panel>
 
-      {#if ircError}
-        <div class="irc-error text-body-sm">{ircError}</div>
-      {/if}
-    </div>
-
-    {#if ircEnabled}
-      <div class="irc-connect-info">
-        <span class="text-label-sm">CONNECT WITH</span>
-        <code class="text-mono connect-cmd">/connect localhost {ircPort}</code>
-      </div>
+      <Panel title="NOTES" idx="03">
+        <ul class="notes">
+          <li>Disconnect the Meshtastic phone app first — only one BLE client at a time.</li>
+          <li>On macOS, grant Bluetooth permission to your terminal in System Settings.</li>
+          <li>Once paired, the backend reconnects automatically on restart.</li>
+        </ul>
+      </Panel>
     {/if}
 
-    <!-- Nicklist cleanup lives under IRC GATEWAY since it only affects IRC. -->
-    <div class="subsection">
-      <div class="subsection-header">
-        <span class="text-label-sm">NICKLIST CLEANUP</span>
-        <span class="status-label text-body-sm">
-          {nicklistEnabled ? 'ENABLED' : 'DISABLED'}
-        </span>
-      </div>
-
-      <p class="text-body-sm hint">
-        With cleanup enabled, a node only appears in an IRC channel's nicklist
-        if it has sent a text message on that channel within the last N days.
-        Runs every 30 minutes; you can also force it now or use
-        <code class="text-mono">/clean</code> from any IRC client.
+    <Panel title="AUTO.TRACEROUTE" idx="04" sub={tracerouteEnabled ? 'ENABLED' : 'DISABLED'}>
+      <p class="hint">
+        Periodically sends traceroute requests to all active nodes to map mesh topology and link quality. Runs every
+        30 minutes with 10 second spacing between nodes.
       </p>
-
-      <div class="irc-form">
+      <div class="form">
         <div class="toggle-row">
-          <label class="text-label-sm" for="nl-enabled">ENABLED</label>
+          <label for="tr-enabled">ENABLED</label>
           <button
-            id="nl-enabled"
-            class="toggle-switch"
-            class:on={nicklistEnabled}
-            onclick={() => nicklistEnabled = !nicklistEnabled}
-            aria-label="Toggle nicklist cleanup"
+            id="tr-enabled"
+            class="toggle"
+            class:on={tracerouteEnabled}
+            onclick={() => (tracerouteEnabled = !tracerouteEnabled)}
+            aria-label="Toggle auto traceroute"
           >
             <span class="toggle-knob"></span>
           </button>
         </div>
+        <div class="actions">
+          <Button variant="primary" onclick={saveTracerouteConfig} disabled={tracerouteSaving}>
+            {tracerouteSaving ? 'SAVING...' : 'SAVE'}
+          </Button>
+          {#if tracerouteSaved}<span class="save-ok">SAVED</span>{/if}
+        </div>
+      </div>
+    </Panel>
 
+    <Panel title="IRC.GATEWAY" idx="05" sub={ircEnabled ? 'ENABLED' : 'DISABLED'}>
+      <p class="hint">
+        The IRC gateway lets you connect with any IRC client (irssi, weechat, HexChat) to chat on the mesh.
+        Meshtastic channels map to IRC channels, nodes appear as users.
+      </p>
+      <div class="form">
+        <div class="toggle-row">
+          <label for="irc-enabled">ENABLED</label>
+          <button
+            id="irc-enabled"
+            class="toggle"
+            class:on={ircEnabled}
+            onclick={() => (ircEnabled = !ircEnabled)}
+            aria-label="Toggle IRC gateway"
+          >
+            <span class="toggle-knob"></span>
+          </button>
+        </div>
         <div class="field-row">
-          <label class="text-label-sm" for="nl-ttl">TTL (DAYS)</label>
+          <label for="irc-port">PORT</label>
+          <input id="irc-port" type="number" min="1024" max="65535" class="input narrow" bind:value={ircPort} disabled={!ircEnabled} />
+        </div>
+        <div class="toggle-row">
+          <label for="irc-auth">REQUIRE AUTH</label>
+          <button
+            id="irc-auth"
+            class="toggle"
+            class:on={ircRequireAuth}
+            onclick={() => (ircRequireAuth = !ircRequireAuth)}
+            aria-label="Require IRC authentication"
+            disabled={!ircEnabled}
+          >
+            <span class="toggle-knob"></span>
+          </button>
+        </div>
+        <p class="hint">
+          When enabled, IRC clients must send <code class="inline-cmd">PASS &lt;api-token&gt;</code> during
+          registration. The token needs the <code class="inline-cmd">send</code> scope.
+        </p>
+        <div class="actions">
+          <Button variant="primary" onclick={saveIrcConfig} disabled={ircSaving}>
+            {ircSaving ? 'SAVING...' : 'SAVE'}
+          </Button>
+          {#if ircSaved}<span class="save-ok">SAVED</span>{/if}
+        </div>
+        {#if ircError}<div class="err">{ircError}</div>{/if}
+      </div>
+
+      {#if ircEnabled}
+        <div class="connect-info">
+          <span class="k">CONNECT WITH</span>
+          <code class="cmd">/connect localhost {ircPort}</code>
+        </div>
+      {/if}
+
+      <div class="subsection">
+        <div class="subhead">
+          <span>NICKLIST CLEANUP</span>
+          <span class="status">{nicklistEnabled ? 'ENABLED' : 'DISABLED'}</span>
+        </div>
+        <p class="hint">
+          With cleanup enabled, a node only appears in an IRC channel's nicklist if it has sent a text message on
+          that channel within the last N days.
+        </p>
+        <div class="form">
+          <div class="toggle-row">
+            <label for="nl-enabled">ENABLED</label>
+            <button
+              id="nl-enabled"
+              class="toggle"
+              class:on={nicklistEnabled}
+              onclick={() => (nicklistEnabled = !nicklistEnabled)}
+              aria-label="Toggle nicklist cleanup"
+            >
+              <span class="toggle-knob"></span>
+            </button>
+          </div>
+          <div class="field-row">
+            <label for="nl-ttl">TTL (DAYS)</label>
+            <input id="nl-ttl" type="number" min="1" max="365" class="input narrow" bind:value={nicklistTtlDays} disabled={!nicklistEnabled} />
+          </div>
+          <div class="actions">
+            <Button variant="primary" onclick={saveNicklistConfig} disabled={nicklistSaving}>
+              {nicklistSaving ? 'SAVING...' : 'SAVE'}
+            </Button>
+            <Button variant="secondary" onclick={runNicklistCleanup} disabled={nicklistCleaning}>
+              {nicklistCleaning ? 'CLEANING...' : 'CLEAN NOW'}
+            </Button>
+            {#if nicklistSaved}<span class="save-ok">SAVED</span>{/if}
+            {#if nicklistCleaned}<span class="save-ok">CLEANUP SENT</span>{/if}
+          </div>
+        </div>
+      </div>
+    </Panel>
+
+    <Panel title="API.TOKENS" idx="06" sub={`${tokens.filter((t) => !t.revoked_at).length} ACTIVE`}>
+      <p class="hint">
+        Bearer tokens for external bots and integrations. Use them as
+        <code class="inline-cmd">Authorization: Bearer &lt;token&gt;</code> against
+        <code class="inline-cmd">/api/v1/*</code>, or as an IRC <code class="inline-cmd">PASS</code>
+        when IRC auth is enabled. The plaintext is shown once — save it immediately.
+      </p>
+
+      {#if createdPlaintext}
+        <div class="token-reveal">
+          <div class="subhead">
+            <span>NEW TOKEN — COPY NOW, IT WON'T BE SHOWN AGAIN</span>
+          </div>
+          <div class="cmd-box">
+            <code class="cmd-text">{createdPlaintext}</code>
+            <Button variant="secondary" onclick={copyCreatedToken}>
+              {createdCopied ? 'COPIED' : 'COPY'}
+            </Button>
+          </div>
+          <div class="actions">
+            <Button variant="primary" onclick={dismissCreatedToken}>I HAVE SAVED IT</Button>
+          </div>
+        </div>
+      {/if}
+
+      <div class="subsection">
+        <div class="subhead">
+          <span>CREATE TOKEN</span>
+        </div>
+        <div class="form">
+          <div class="field-row wide">
+            <label for="tok-label">LABEL</label>
+            <input
+              id="tok-label"
+              type="text"
+              class="input"
+              placeholder="e.g. weather-bot"
+              bind:value={newTokenLabel}
+              disabled={newTokenCreating}
+            />
+          </div>
+          <div class="field-row">
+            <span class="field-heading">SCOPES</span>
+            <div class="scope-row">
+              <label class="scope-check">
+                <input type="checkbox" bind:checked={newTokenScopes.read} disabled={newTokenCreating} />
+                <span>READ</span>
+              </label>
+              <label class="scope-check">
+                <input type="checkbox" bind:checked={newTokenScopes.send} disabled={newTokenCreating} />
+                <span>SEND</span>
+              </label>
+              <label class="scope-check">
+                <input type="checkbox" bind:checked={newTokenScopes.admin} disabled={newTokenCreating} />
+                <span>ADMIN</span>
+              </label>
+            </div>
+          </div>
+          <div class="field-row wide">
+            <label for="tok-channels">CHANNELS (BLANK = ALL)</label>
+            <input
+              id="tok-channels"
+              type="text"
+              class="input"
+              placeholder="e.g. 0,2 — only these indices may be written to"
+              bind:value={newTokenChannelsStr}
+              disabled={newTokenCreating}
+            />
+          </div>
+          <div class="actions">
+            <Button variant="primary" onclick={createToken} disabled={newTokenCreating}>
+              {newTokenCreating ? 'CREATING...' : 'CREATE TOKEN'}
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {#if tokens.length > 0}
+        <div class="token-list">
+          <div class="token-head">
+            <span>LABEL</span>
+            <span>PREFIX</span>
+            <span>SCOPES</span>
+            <span>CHANNELS</span>
+            <span>LAST USED</span>
+            <span></span>
+          </div>
+          {#each tokens as t (t.id)}
+            <div class="token-row" class:revoked={t.revoked_at}>
+              <span class="tok-label">{t.label}</span>
+              <span class="tok-prefix">{t.token_prefix}…</span>
+              <span class="tok-scopes">{t.scopes.join(', ')}</span>
+              <span class="tok-channels">{formatChannels(t.channels)}</span>
+              <span class="tok-used">{formatTimestamp(t.last_used_at)}</span>
+              <span class="tok-action">
+                {#if t.revoked_at}
+                  <span class="revoked-tag">REVOKED</span>
+                {:else}
+                  <button class="revoke-btn" onclick={() => revokeToken(t.id)}>REVOKE</button>
+                {/if}
+              </span>
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <p class="empty">// NO TOKENS YET</p>
+      {/if}
+
+      {#if tokensError}<div class="err">{tokensError}</div>{/if}
+    </Panel>
+
+    <Panel title="TCP.PROXY" idx="07" sub={tcpProxyEnabled ? 'ENABLED' : 'DISABLED'}>
+      <p class="hint">
+        Exposes the Meshtastic stream protocol over TCP so the official Meshtastic app (or any stream-protocol
+        client) can connect while the backend keeps ingesting data.
+      </p>
+      <p class="hint warn">// WARNING: grants full device control to anyone on your network. Firewall the port.</p>
+      <div class="form">
+        <div class="toggle-row">
+          <label for="tcp-enabled">ENABLED</label>
+          <button
+            id="tcp-enabled"
+            class="toggle"
+            class:on={tcpProxyEnabled}
+            onclick={() => (tcpProxyEnabled = !tcpProxyEnabled)}
+            aria-label="Toggle TCP proxy"
+          >
+            <span class="toggle-knob"></span>
+          </button>
+        </div>
+        <div class="field-row">
+          <label for="tcp-port">PORT</label>
+          <input id="tcp-port" type="number" min="1024" max="65535" class="input narrow" bind:value={tcpProxyPort} disabled={!tcpProxyEnabled} />
+        </div>
+        <div class="actions">
+          <Button variant="primary" onclick={saveTcpProxyConfig} disabled={tcpProxySaving}>
+            {tcpProxySaving ? 'SAVING...' : 'SAVE'}
+          </Button>
+          {#if tcpProxySaved}<span class="save-ok">SAVED — RESTART BACKEND TO APPLY</span>{/if}
+        </div>
+        {#if tcpProxyError}<div class="err">{tcpProxyError}</div>{/if}
+      </div>
+      {#if tcpProxyEnabled}
+        <div class="connect-info">
+          <span class="k">CONNECT FROM APP</span>
+          <code class="cmd">&lt;host&gt;:{tcpProxyPort}</code>
+        </div>
+      {/if}
+    </Panel>
+
+    <Panel title="OFFLINE.BASEMAP" idx="08" sub={tileStatus?.present ? 'INSTALLED' : 'NOT INSTALLED'}>
+      <p class="hint">
+        Downloads a vector basemap for the chosen bounding box from a source PMTiles URL (e.g. Protomaps daily
+        build). The subset is saved locally so the map works without internet.
+      </p>
+
+      {#if tileStatus}
+        <div class="info-row">
+          <span class="k">FILE</span>
+          <span class="v id">{tileStatus.path}</span>
+        </div>
+        <div class="info-row">
+          <span class="k">SIZE</span>
+          <span class="v">{fmtBytes(tileStatus.size_bytes)}</span>
+        </div>
+        {#if tileStatus.bbox}
+          <div class="info-row">
+            <span class="k">BBOX</span>
+            <span class="v">{tileStatus.bbox.map((v) => v.toFixed(3)).join(', ')}</span>
+          </div>
+        {/if}
+        {#if tileStatus.downloaded_at}
+          <div class="info-row">
+            <span class="k">UPDATED</span>
+            <span class="v">{new Date(tileStatus.downloaded_at).toLocaleString()}</span>
+          </div>
+        {/if}
+      {/if}
+
+      <div class="form">
+        <div class="field-row wide">
+          <label for="tile-url">SOURCE URL</label>
           <input
-            id="nl-ttl"
-            type="number"
-            class="port-input text-mono"
-            min="1"
-            max="365"
-            bind:value={nicklistTtlDays}
-            disabled={!nicklistEnabled}
+            id="tile-url"
+            type="url"
+            class="input"
+            placeholder="https://build.protomaps.com/YYYYMMDD.pmtiles"
+            bind:value={tileSourceUrl}
+            disabled={tileStatus?.job_active}
           />
         </div>
-
-        <div class="irc-actions">
-          <Button variant="primary" onclick={saveNicklistConfig} disabled={nicklistSaving}>
-            {nicklistSaving ? 'SAVING...' : 'SAVE'}
-          </Button>
-          <Button variant="secondary" onclick={runNicklistCleanup} disabled={nicklistCleaning}>
-            {nicklistCleaning ? 'CLEANING...' : 'CLEAN NOW'}
-          </Button>
-          {#if nicklistSaved}
-            <span class="save-ok text-label-sm">SAVED</span>
-          {/if}
-          {#if nicklistCleaned}
-            <span class="save-ok text-label-sm">CLEANUP SENT</span>
-          {/if}
+        <div class="bbox-grid">
+          <label for="bbox-min-lat">MIN LAT</label>
+          <input id="bbox-min-lat" type="number" step="0.001" class="input bbox-input" bind:value={tileMinLat} disabled={tileStatus?.job_active} />
+          <label for="bbox-min-lon">MIN LON</label>
+          <input id="bbox-min-lon" type="number" step="0.001" class="input bbox-input" bind:value={tileMinLon} disabled={tileStatus?.job_active} />
+          <label for="bbox-max-lat">MAX LAT</label>
+          <input id="bbox-max-lat" type="number" step="0.001" class="input bbox-input" bind:value={tileMaxLat} disabled={tileStatus?.job_active} />
+          <label for="bbox-max-lon">MAX LON</label>
+          <input id="bbox-max-lon" type="number" step="0.001" class="input bbox-input" bind:value={tileMaxLon} disabled={tileStatus?.job_active} />
         </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- TCP Proxy (Meshtastic stream) -->
-  <section class="card">
-    <div class="card-header">
-      <h2 class="text-label-lg">TCP PROXY</h2>
-      <div class="status-row">
-        <span class="status-dot" class:connected={tcpProxyEnabled}></span>
-        <span class="text-body-sm status-label">{tcpProxyEnabled ? 'ENABLED' : 'DISABLED'}</span>
-      </div>
-    </div>
-
-    <p class="text-body-sm hint">
-      Exposes the Meshtastic stream protocol over TCP so the official Meshtastic app
-      (or any stream-protocol client) can connect while the backend keeps ingesting
-      data. ToRadio / FromRadio bytes are forwarded verbatim — clients can view live
-      data and change device settings.
-    </p>
-
-    <p class="text-body-sm hint warn">
-      // WARNING: grants full device control to anyone on your network. Firewall the port.
-    </p>
-
-    <div class="irc-form">
-      <div class="toggle-row">
-        <label class="text-label-sm" for="tcp-enabled">ENABLED</label>
-        <button
-          id="tcp-enabled"
-          class="toggle-switch"
-          class:on={tcpProxyEnabled}
-          onclick={() => tcpProxyEnabled = !tcpProxyEnabled}
-          aria-label="Toggle TCP proxy"
-        >
-          <span class="toggle-knob"></span>
-        </button>
-      </div>
-
-      <div class="field-row">
-        <label class="text-label-sm" for="tcp-port">PORT</label>
-        <input
-          id="tcp-port"
-          type="number"
-          class="port-input text-mono"
-          min="1024"
-          max="65535"
-          bind:value={tcpProxyPort}
-          disabled={!tcpProxyEnabled}
-        />
-      </div>
-
-      <div class="irc-actions">
-        <Button variant="primary" onclick={saveTcpProxyConfig} disabled={tcpProxySaving}>
-          {tcpProxySaving ? 'SAVING...' : 'SAVE'}
-        </Button>
-        {#if tcpProxySaved}
-          <span class="save-ok text-label-sm">SAVED — RESTART BACKEND TO APPLY</span>
-        {/if}
-      </div>
-
-      {#if tcpProxyError}
-        <div class="irc-error text-body-sm">{tcpProxyError}</div>
-      {/if}
-    </div>
-
-    {#if tcpProxyEnabled}
-      <div class="irc-connect-info">
-        <span class="text-label-sm">CONNECT FROM APP</span>
-        <code class="text-mono connect-cmd">&lt;host&gt;:{tcpProxyPort}</code>
-      </div>
-    {/if}
-  </section>
-
-  <!-- Offline Basemap (PMTiles) -->
-  <section class="card">
-    <div class="card-header">
-      <h2 class="text-label-lg">OFFLINE BASEMAP</h2>
-      <div class="status-row">
-        <span class="status-dot" class:connected={tileStatus?.present}></span>
-        <span class="text-body-sm status-label">
-          {tileStatus?.present ? 'INSTALLED' : 'NOT INSTALLED'}
-        </span>
-      </div>
-    </div>
-
-    <p class="text-body-sm hint">
-      Downloads a vector basemap for the chosen bounding box from a source PMTiles
-      URL (e.g. Protomaps daily build). The subset is saved locally so the map
-      works without internet.
-    </p>
-
-    {#if tileStatus}
-      <div class="info-row">
-        <span class="text-label-sm">FILE</span>
-        <span class="text-mono value id-text">{tileStatus.path}</span>
-      </div>
-      <div class="info-row">
-        <span class="text-label-sm">SIZE</span>
-        <span class="text-mono value">{fmtBytes(tileStatus.size_bytes)}</span>
-      </div>
-      {#if tileStatus.bbox}
-        <div class="info-row">
-          <span class="text-label-sm">BBOX</span>
-          <span class="text-mono value">
-            {tileStatus.bbox.map((v) => v.toFixed(3)).join(', ')}
-          </span>
+        <div class="field-row">
+          <label for="tile-zoom">MAX ZOOM</label>
+          <input id="tile-zoom" type="number" min="0" max="16" class="input narrow" bind:value={tileMaxZoom} disabled={tileStatus?.job_active} />
         </div>
-      {/if}
-      {#if tileStatus.downloaded_at}
-        <div class="info-row">
-          <span class="text-label-sm">UPDATED</span>
-          <span class="text-mono value">{new Date(tileStatus.downloaded_at).toLocaleString()}</span>
-        </div>
-      {/if}
-    {/if}
-
-    <div class="irc-form">
-      <div class="field-row wide">
-        <label class="text-label-sm" for="tile-url">SOURCE URL</label>
-        <input
-          id="tile-url"
-          type="url"
-          class="text-input text-mono"
-          placeholder="https://build.protomaps.com/YYYYMMDD.pmtiles"
-          bind:value={tileSourceUrl}
-          disabled={tileStatus?.job_active}
-        />
-      </div>
-
-      <div class="bbox-grid">
-        <label class="text-label-sm" for="bbox-min-lat">MIN LAT</label>
-        <input id="bbox-min-lat" type="number" step="0.001" class="text-mono bbox-input" bind:value={tileMinLat} disabled={tileStatus?.job_active} />
-        <label class="text-label-sm" for="bbox-min-lon">MIN LON</label>
-        <input id="bbox-min-lon" type="number" step="0.001" class="text-mono bbox-input" bind:value={tileMinLon} disabled={tileStatus?.job_active} />
-        <label class="text-label-sm" for="bbox-max-lat">MAX LAT</label>
-        <input id="bbox-max-lat" type="number" step="0.001" class="text-mono bbox-input" bind:value={tileMaxLat} disabled={tileStatus?.job_active} />
-        <label class="text-label-sm" for="bbox-max-lon">MAX LON</label>
-        <input id="bbox-max-lon" type="number" step="0.001" class="text-mono bbox-input" bind:value={tileMaxLon} disabled={tileStatus?.job_active} />
-      </div>
-
-      <div class="field-row">
-        <label class="text-label-sm" for="tile-zoom">MAX ZOOM</label>
-        <input
-          id="tile-zoom"
-          type="number"
-          min="0"
-          max="16"
-          class="port-input text-mono"
-          bind:value={tileMaxZoom}
-          disabled={tileStatus?.job_active}
-        />
-      </div>
-
-      <div class="irc-actions">
-        {#if tileStatus?.job_active}
-          <Button variant="secondary" onclick={cancelTileDownload}>CANCEL</Button>
-        {:else}
-          <Button variant="primary" onclick={startTileDownload}>DOWNLOAD</Button>
-          <Button variant="secondary" onclick={useBboxFromNodes}>USE NODE BBOX</Button>
-        {/if}
-      </div>
-
-      {#if tileProgress && tileStatus?.job_active}
-        <div class="progress">
-          <div class="progress-bar">
-            <div class="progress-fill" style="width: {progressPct}%"></div>
-          </div>
-          <span class="text-mono progress-label">
-            {tileProgress.phase.toUpperCase()} · {tileProgress.done} / {tileProgress.total} ({progressPct}%)
-          </span>
-        </div>
-      {/if}
-
-      {#if tileError}
-        <div class="irc-error text-body-sm">{tileError}</div>
-      {/if}
-    </div>
-
-    <div class="subsection">
-      <div class="subsection-header">
-        <span class="text-label-sm">OR UPLOAD A PRE-BUILT FILE</span>
-      </div>
-      <p class="text-body-sm hint">
-        Useful when the host can't address huge source archives (32-bit ARM).
-        Build <code class="text-mono">basemap.pmtiles</code> on your laptop, then
-        upload it here — the backend just writes the bytes to disk.
-      </p>
-
-      <p class="text-body-sm hint">
-        Install the pmtiles CLI (<code class="text-mono">brew install protomaps/tap/pmtiles</code>
-        or <a href="https://github.com/protomaps/go-pmtiles/releases">binaries</a>),
-        run this on your laptop with the bbox/zoom above, then upload:
-      </p>
-      <div class="cmd-box">
-        <code class="text-mono cmd-text">{extractCommand()}</code>
-        <Button variant="secondary" onclick={copyExtractCommand}>
-          {cmdCopied ? 'COPIED' : 'COPY'}
-        </Button>
-      </div>
-      <div class="irc-form">
-        <input
-          type="file"
-          accept=".pmtiles,application/octet-stream"
-          onchange={onFilePick}
-          disabled={uploading}
-        />
-        <div class="irc-actions">
-          <Button variant="primary" onclick={uploadBasemap} disabled={!uploadFile || uploading}>
-            {uploading ? `UPLOADING ${uploadPct}%` : 'UPLOAD'}
-          </Button>
-          {#if uploadFile}
-            <span class="text-mono hint">
-              {uploadFile.name} · {fmtBytes(uploadFile.size)}
-            </span>
+        <div class="actions">
+          {#if tileStatus?.job_active}
+            <Button variant="secondary" onclick={cancelTileDownload}>CANCEL</Button>
+          {:else}
+            <Button variant="primary" onclick={startTileDownload}>DOWNLOAD</Button>
+            <Button variant="secondary" onclick={useBboxFromNodes}>USE NODE BBOX</Button>
           {/if}
         </div>
-        {#if uploading}
+
+        {#if tileProgress && tileStatus?.job_active}
           <div class="progress">
-            <div class="progress-bar"><div class="progress-fill" style="width: {uploadPct}%"></div></div>
+            <div class="progress-bar"><div class="progress-fill" style:width="{progressPct}%"></div></div>
+            <span class="progress-label">
+              {tileProgress.phase.toUpperCase()} · {tileProgress.done} / {tileProgress.total} ({progressPct}%)
+            </span>
           </div>
         {/if}
+        {#if tileError}<div class="err">{tileError}</div>{/if}
       </div>
-    </div>
-  </section>
 
-  {#if connection.error}
-    <div class="error-bar">
-      <span class="text-body-sm">{connection.error}</span>
-    </div>
-  {/if}
+      <div class="subsection">
+        <div class="subhead">
+          <span>OR UPLOAD A PRE-BUILT FILE</span>
+        </div>
+        <p class="hint">
+          Useful when the host can't address huge source archives (32-bit ARM). Build
+          <code class="inline-cmd">basemap.pmtiles</code> on your laptop, then upload it here.
+        </p>
+        <div class="cmd-box">
+          <code class="cmd-text">{extractCommand()}</code>
+          <Button variant="secondary" onclick={copyExtractCommand}>{cmdCopied ? 'COPIED' : 'COPY'}</Button>
+        </div>
+        <div class="form">
+          <input type="file" accept=".pmtiles,application/octet-stream" onchange={onFilePick} disabled={uploading} />
+          <div class="actions">
+            <Button variant="primary" onclick={uploadBasemap} disabled={!uploadFile || uploading}>
+              {uploading ? `UPLOADING ${uploadPct}%` : 'UPLOAD'}
+            </Button>
+            {#if uploadFile}
+              <span class="hint mono">{uploadFile.name} · {fmtBytes(uploadFile.size)}</span>
+            {/if}
+          </div>
+          {#if uploading}
+            <div class="progress">
+              <div class="progress-bar"><div class="progress-fill" style:width="{uploadPct}%"></div></div>
+            </div>
+          {/if}
+        </div>
+      </div>
+    </Panel>
+
+    {#if connection.error}
+      <div class="error-bar">{connection.error}</div>
+    {/if}
+  </div>
 </div>
 
 <style>
   .page {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px;
+  }
+  .stack {
     display: flex;
     flex-direction: column;
-    gap: var(--space-6);
-    max-width: 700px;
+    gap: 10px;
+    max-width: 820px;
   }
 
-  h1 { color: var(--on-surface); }
+  /* Panels stretch, but inner content respects its natural height */
+  .stack :global(.panel) { flex: 0 0 auto; }
 
-  .card {
-    background: var(--surface-container-highest);
-    padding: var(--space-6);
+  .form {
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
+    gap: 10px;
   }
-
-  .card-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+  .hint {
+    font-family: var(--font-body);
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--text-dim);
+    margin: 4px 0 8px;
   }
-
-  .status-row {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-
-  .status-dot {
-    width: 8px;
-    height: 8px;
-    background: var(--error);
-  }
-
-  .status-dot.connected { background: var(--primary-container); }
-  .status-dot.reconnecting {
-    background: var(--tertiary-container);
-    animation: pulse 1.5s ease-in-out infinite;
-  }
-
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.3; }
-  }
-
-  .status-label {
-    color: var(--on-surface-variant);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-  }
-
-  .connected-info, .pair-form {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-  }
+  .hint.warn { color: var(--alert); }
+  .hint.mono { font-family: var(--font-mono); font-size: 11px; }
 
   .info-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: 120px 1fr;
+    gap: 12px;
     align-items: center;
-    gap: var(--space-4);
-  }
-
-  .info-row .text-label-sm {
-    width: 120px;
-    flex-shrink: 0;
-    color: var(--on-surface-variant);
-  }
-
-  .value {
-    color: var(--primary-container);
-    font-size: 13px;
-  }
-
-  .id-text { font-size: 11px; opacity: 0.6; }
-
-  .hint { color: var(--on-surface-variant); }
-  .hint.warn { color: var(--tertiary-container, var(--error)); }
-
-  .actions { margin-top: var(--space-2); }
-
-  .pair-actions {
-    display: flex;
-    gap: var(--space-3);
-    margin-top: var(--space-2);
-  }
-
-  .pin-section {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    margin-top: var(--space-2);
-  }
-
-  .pin-input {
-    background: var(--surface-container-lowest);
-    border: 1px solid color-mix(in srgb, var(--outline-variant) 20%, transparent);
-    color: var(--on-surface);
     font-family: var(--font-mono);
-    font-size: 18px;
-    letter-spacing: 8px;
-    padding: var(--space-3) var(--space-4);
-    width: 180px;
-    text-align: center;
+    font-size: 11px;
+  }
+  .k { color: var(--text-mute); letter-spacing: 1.5px; }
+  .v { color: var(--accent); font-size: 12px; }
+  .v.id { color: var(--text-dim); font-size: 10px; }
+
+  .tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1px;
+    background: var(--border);
+  }
+  .tab {
+    padding: 8px;
+    background: var(--panel);
+    color: var(--text-dim);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 1.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.on {
+    background: var(--panel-hi);
+    color: var(--accent);
+  }
+
+  .field-row {
+    display: grid;
+    grid-template-columns: 120px 1fr;
+    gap: 12px;
+    align-items: center;
+  }
+  .field-row label {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-mute);
+    letter-spacing: 1.5px;
+  }
+  .field-row.wide { grid-template-columns: 1fr; gap: 6px; }
+  .field-row.wide label { display: block; }
+
+  .input {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 6px 10px;
     outline: none;
     transition: border-color 0.15s;
+    color-scheme: dark;
+    width: 100%;
   }
-
-  .pin-input:focus {
-    border-color: var(--primary-container);
-  }
-
-  .pin-input::placeholder {
-    color: var(--on-surface-variant);
-    opacity: 0.3;
+  .input:focus { border-color: var(--accent); }
+  .input:disabled { opacity: 0.4; cursor: not-allowed; }
+  .input.narrow { max-width: 140px; }
+  .input.pin {
+    font-size: 18px;
     letter-spacing: 8px;
+    text-align: center;
+    max-width: 200px;
+    padding: 10px;
   }
+
+  .toggle-row {
+    display: grid;
+    grid-template-columns: 120px 1fr;
+    gap: 12px;
+    align-items: center;
+  }
+  .toggle-row label {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-mute);
+    letter-spacing: 1.5px;
+  }
+  .toggle {
+    width: 40px;
+    height: 20px;
+    background: var(--panel-hi);
+    border: 1px solid var(--border);
+    padding: 1px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+    justify-self: start;
+  }
+  .toggle.on {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+  }
+  .toggle-knob {
+    display: block;
+    width: 16px;
+    height: 16px;
+    background: var(--text-mute);
+    transition: transform 0.15s, background 0.15s;
+  }
+  .toggle.on .toggle-knob {
+    transform: translateX(20px);
+    background: var(--accent);
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+    flex-wrap: wrap;
+  }
+  .save-ok {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--accent);
+    letter-spacing: 1.5px;
+  }
+  .err {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--critical);
+    padding: 6px 10px;
+    border: 1px solid var(--critical);
+  }
+
+  .accent { color: var(--accent); font-family: var(--font-mono); font-size: 10px; letter-spacing: 1.5px; }
+  .alert { color: var(--alert); font-family: var(--font-mono); font-size: 10px; letter-spacing: 1.5px; }
 
   .scan-status {
-    color: var(--primary-container);
-    opacity: 0.7;
-    font-size: 12px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-mute);
+    margin: 6px 0;
   }
 
   .device-list { display: flex; flex-direction: column; }
-
-  .device-list-header {
+  .device-list-head {
     display: grid;
-    grid-template-columns: 1fr 100px 100px;
-    gap: var(--space-3);
-    padding: var(--space-2) var(--space-3);
-    background: var(--surface-container-high);
+    grid-template-columns: 1fr 80px 90px;
+    gap: 12px;
+    padding: 6px 10px;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-mute);
+    letter-spacing: 1.5px;
+    background: var(--panel-hi);
   }
-
   .device-row {
     display: grid;
-    grid-template-columns: 1fr 100px 100px;
-    gap: var(--space-3);
+    grid-template-columns: 1fr 80px 90px;
+    gap: 12px;
     align-items: center;
-    padding: var(--space-3);
-    background: var(--surface-container);
+    padding: 8px 10px;
+    background: transparent;
     border: none;
+    border-bottom: 1px solid var(--border);
     cursor: pointer;
     text-align: left;
     transition: background 0.15s;
   }
-
-  .device-row:hover { background: var(--surface-container-high); }
-
+  .device-row:hover { background: var(--panel-hi); }
   .device-info { display: flex; flex-direction: column; gap: 2px; }
-  .device-name { color: var(--on-surface); }
-  .device-id { font-size: 11px; color: var(--on-surface-variant); opacity: 0.5; }
-  .rssi { color: var(--secondary); font-size: 13px; }
-  .select-arrow { color: var(--primary-fixed-dim); text-align: right; }
+  .device-name { font-family: var(--font-body); color: var(--text); font-size: 12px; }
+  .device-id { font-family: var(--font-mono); font-size: 10px; color: var(--text-mute); }
+  .rssi { font-family: var(--font-mono); color: var(--accent-2); font-size: 12px; }
+  .select-arrow { font-family: var(--font-mono); font-size: 10px; letter-spacing: 1.5px; color: var(--accent); text-align: right; }
 
-  .no-devices {
-    color: var(--primary-container);
-    opacity: 0.4;
-    font-size: 12px;
-  }
-
-  .error-bar {
-    background: var(--error-container);
-    color: var(--on-error);
-    padding: var(--space-3) var(--space-4);
+  .empty {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-mute);
   }
 
   .notes {
     list-style: none;
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
+    gap: 6px;
+    padding: 0;
+    margin: 0;
   }
-
   .notes li {
-    color: var(--on-surface-variant);
-    padding-left: var(--space-4);
+    padding-left: 16px;
     position: relative;
+    font-family: var(--font-body);
+    font-size: 12px;
+    color: var(--text-dim);
   }
-
   .notes li::before {
     content: '>';
     position: absolute;
     left: 0;
-    color: var(--outline);
+    color: var(--accent);
     font-family: var(--font-mono);
   }
 
-  /* IRC section */
-  .irc-form {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-  }
-
-  .toggle-row {
+  .connect-info {
     display: flex;
     align-items: center;
-    gap: var(--space-4);
+    gap: 12px;
+    padding: 8px 10px;
+    background: var(--panel-hi);
+    margin-top: 6px;
   }
-
-  .toggle-row .text-label-sm {
-    width: 120px;
-    color: var(--on-surface-variant);
-  }
-
-  .toggle-switch {
-    width: 44px;
-    height: 24px;
-    background: var(--surface-container-lowest);
-    border: none;
-    padding: 2px;
-    cursor: pointer;
-    position: relative;
-    transition: background 0.2s;
-  }
-
-  .toggle-switch.on {
-    background: var(--primary-container);
-  }
-
-  .toggle-knob {
-    display: block;
-    width: 20px;
-    height: 20px;
-    background: var(--on-surface-variant);
-    transition: transform 0.2s, background 0.2s;
-  }
-
-  .toggle-switch.on .toggle-knob {
-    transform: translateX(20px);
-    background: var(--on-primary-container);
-  }
-
-  .field-row {
-    display: flex;
-    align-items: center;
-    gap: var(--space-4);
-  }
-
-  .field-row .text-label-sm {
-    width: 120px;
-    color: var(--on-surface-variant);
-  }
-
-  .port-input {
-    background: var(--surface-container-lowest);
-    border: 1px solid color-mix(in srgb, var(--outline-variant) 20%, transparent);
-    color: var(--on-surface);
+  .cmd {
     font-family: var(--font-mono);
-    font-size: 14px;
-    padding: var(--space-2) var(--space-3);
-    width: 120px;
-    outline: none;
-    transition: border-color 0.15s;
-  }
-
-  .port-input:focus {
-    border-color: var(--primary-container);
-  }
-
-  .port-input:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-
-  .irc-actions {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    margin-top: var(--space-1);
-  }
-
-  .save-ok {
-    color: var(--primary-container);
-  }
-
-  .irc-error {
-    color: var(--error);
-  }
-
-  .irc-connect-info {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    margin-top: var(--space-2);
-    padding: var(--space-3);
-    background: var(--surface-container);
+    font-size: 12px;
+    color: var(--accent);
   }
 
   .subsection {
-    margin-top: var(--space-4);
-    padding: var(--space-4);
-    background: var(--surface-container);
+    margin-top: 12px;
+    padding: 10px 12px;
+    background: var(--panel-hi);
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
+    gap: 8px;
   }
-
-  .subsection-header {
+  .subhead {
     display: flex;
-    align-items: center;
     justify-content: space-between;
-  }
-
-  .irc-connect-info .text-label-sm {
-    color: var(--on-surface-variant);
-  }
-
-  .connect-cmd {
-    color: var(--primary-container);
-    font-size: 13px;
-  }
-
-  .field-row.wide { flex-direction: column; align-items: stretch; gap: var(--space-2); }
-
-  .text-input {
-    background: var(--surface-container-lowest);
-    border: 1px solid color-mix(in srgb, var(--outline-variant) 20%, transparent);
-    color: var(--on-surface);
+    align-items: baseline;
     font-family: var(--font-mono);
-    font-size: 13px;
-    padding: var(--space-2) var(--space-3);
-    outline: none;
+    font-size: 10px;
+    letter-spacing: 1.5px;
+    color: var(--text-mute);
   }
-  .text-input:focus { border-color: var(--primary-container); }
-  .text-input:disabled { opacity: 0.4; cursor: not-allowed; }
+  .subhead .status { color: var(--text-dim); }
 
   .bbox-grid {
     display: grid;
-    grid-template-columns: 80px 1fr 80px 1fr;
-    gap: var(--space-2) var(--space-3);
+    grid-template-columns: 70px 1fr 70px 1fr;
+    gap: 8px 12px;
     align-items: center;
   }
-  .bbox-grid .text-label-sm { color: var(--on-surface-variant); }
-  .bbox-input {
-    background: var(--surface-container-lowest);
-    border: 1px solid color-mix(in srgb, var(--outline-variant) 20%, transparent);
-    color: var(--on-surface);
+  .bbox-grid label {
     font-family: var(--font-mono);
-    font-size: 13px;
-    padding: var(--space-2) var(--space-3);
-    outline: none;
-    width: 100%;
+    font-size: 10px;
+    color: var(--text-mute);
+    letter-spacing: 1.5px;
   }
-  .bbox-input:focus { border-color: var(--primary-container); }
-  .bbox-input:disabled { opacity: 0.4; cursor: not-allowed; }
+  .bbox-input { width: 100%; }
 
   .progress {
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
-    margin-top: var(--space-2);
+    gap: 4px;
+    margin-top: 4px;
   }
   .progress-bar {
-    height: 6px;
-    background: var(--surface-container-lowest);
-    overflow: hidden;
+    height: 4px;
+    background: var(--panel-hi);
   }
   .progress-fill {
     height: 100%;
-    background: var(--primary-container);
+    background: var(--accent);
     transition: width 0.2s;
   }
   .progress-label {
-    color: var(--on-surface-variant);
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-mute);
     letter-spacing: 1px;
-  }
-
-  .transport-tabs {
-    display: flex;
-    gap: 0;
-    margin-bottom: var(--space-3);
-  }
-  .transport-tabs .tab {
-    flex: 1;
-    padding: var(--space-3);
-    background: var(--surface-container-lowest);
-    border: none;
-    color: var(--on-surface-variant);
-    font-family: var(--font-headline);
-    font-size: 11px;
-    letter-spacing: 1px;
-    cursor: pointer;
-    transition: background 0.15s, color 0.15s;
-  }
-  .transport-tabs .tab:hover {
-    color: var(--on-surface);
-  }
-  .transport-tabs .tab.active {
-    background: var(--surface-container-high);
-    color: var(--primary-fixed-dim);
   }
 
   .cmd-box {
     display: flex;
     align-items: center;
-    gap: var(--space-3);
-    padding: var(--space-3);
-    background: var(--surface-container-lowest);
+    gap: 10px;
+    padding: 8px 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
     overflow: hidden;
   }
   .cmd-text {
     flex: 1;
-    font-size: 12px;
-    color: var(--primary-container);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--accent);
     white-space: nowrap;
     overflow-x: auto;
+  }
+  .inline-cmd {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--accent);
+  }
+
+  .error-bar {
+    background: var(--critical);
+    color: var(--bg);
+    padding: 8px 12px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .field-heading {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-mute);
+    letter-spacing: 1.5px;
+  }
+  .scope-row {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+  }
+  .scope-check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-dim);
+    letter-spacing: 1.5px;
+    cursor: pointer;
+  }
+  .scope-check input[type='checkbox'] { accent-color: var(--accent); }
+
+  .token-reveal {
+    margin-top: 10px;
+    padding: 10px 12px;
+    background: color-mix(in srgb, var(--accent) 8%, var(--panel-hi));
+    border-left: 2px solid var(--accent);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .token-list {
+    display: flex;
+    flex-direction: column;
+    margin-top: 12px;
+  }
+  .token-head, .token-row {
+    display: grid;
+    grid-template-columns: 1.4fr 1.1fr 0.9fr 0.9fr 1.2fr 0.6fr;
+    gap: 10px;
+    align-items: center;
+    padding: 6px 10px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  .token-head {
+    font-size: 9px;
+    color: var(--text-mute);
+    letter-spacing: 1.5px;
+    background: var(--panel-hi);
+  }
+  .token-row {
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+  }
+  .token-row.revoked { opacity: 0.45; }
+  .tok-label { color: var(--text); }
+  .tok-prefix { color: var(--accent); font-size: 10px; }
+  .tok-scopes { color: var(--accent-2); font-size: 10px; letter-spacing: 1px; }
+  .tok-channels { color: var(--text-dim); font-size: 10px; }
+  .tok-used { color: var(--text-mute); font-size: 10px; }
+  .tok-action { text-align: right; }
+  .revoke-btn {
+    background: transparent;
+    border: 1px solid var(--critical);
+    color: var(--critical);
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 1.5px;
+    font-weight: 600;
+    padding: 3px 8px;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  .revoke-btn:hover { background: color-mix(in srgb, var(--critical) 18%, transparent); }
+  .revoked-tag {
+    font-size: 9px;
+    letter-spacing: 1.5px;
+    color: var(--text-mute);
+  }
+
+  input[type='file'] {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  input[type='file']::file-selector-button {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 1.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    padding: 4px 10px;
+    margin-right: 10px;
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+  input[type='file']::file-selector-button:hover {
+    color: var(--text);
+    border-color: var(--border-hi);
   }
 </style>

@@ -1,4 +1,5 @@
-import type { Node, Message, TelemetryPoint, ChannelInfo } from '$lib/types/mesh';
+import type { Node, Message, TelemetryPoint, ChannelInfo, Position } from '$lib/types/mesh';
+import type { TracerouteEvent } from '$lib/types/websocket';
 
 const API_BASE = '';
 
@@ -19,7 +20,22 @@ export class MeshState {
   recentTraffic = $state<TrafficEntry[]>([]);
   /** Device-configured channels (incl. empty ones). Fetched once on load. */
   configuredChannels = $state<ChannelInfo[]>([]);
+  /** Our own connected-device node_num (from MyInfo, persisted server-side). */
+  myNodeNum = $state<number | null>(null);
   loaded = $state(false);
+
+  /** Persistent NodeDrawer state — follows the user across HUD screens. */
+  selectedNodeId = $state<number | null>(null);
+  drawerOpen = $state(false);
+
+  selectNode(nodeNum: number): void {
+    this.selectedNodeId = nodeNum;
+    this.drawerOpen = true;
+  }
+
+  closeDrawer(): void {
+    this.drawerOpen = false;
+  }
 
   onlineNodes = $derived([...this.nodes.values()]);
   nodeCount = $derived(this.nodes.size);
@@ -28,11 +44,12 @@ export class MeshState {
   /** Load initial data from the REST API (nodes, messages, telemetry already in DB). */
   async loadInitialData(): Promise<void> {
     try {
-      const [nodesRes, messagesRes, telemetryRes, channelsRes] = await Promise.all([
+      const [nodesRes, messagesRes, telemetryRes, channelsRes, myNodeRes] = await Promise.all([
         fetch(`${API_BASE}/api/nodes`),
         fetch(`${API_BASE}/api/messages?limit=200`),
         fetch(`${API_BASE}/api/telemetry?limit=1000`),
         fetch(`${API_BASE}/api/channels`),
+        fetch(`${API_BASE}/api/my-node`),
       ]);
 
       if (nodesRes.ok) {
@@ -66,6 +83,11 @@ export class MeshState {
         this.configuredChannels = data as ChannelInfo[];
       }
 
+      if (myNodeRes.ok) {
+        const { data } = await myNodeRes.json();
+        this.myNodeNum = (data?.node_num as number | null) ?? null;
+      }
+
       this.loaded = true;
     } catch (e) {
       console.error('Failed to load initial data:', e);
@@ -75,6 +97,36 @@ export class MeshState {
   handleNodeUpdate(node: Node): void {
     this.nodes.set(node.node_num, node);
     this.nodes = new Map(this.nodes);
+    this.addTraffic({
+      nodeNum: node.node_num,
+      type: 'NODE_INFO',
+      snr: node.snr ?? 0,
+      rssi: node.rssi ?? 0,
+      time: node.last_heard ?? new Date().toISOString(),
+      raw: node as unknown as Record<string, unknown>,
+    });
+  }
+
+  recordPosition(pos: Position): void {
+    this.addTraffic({
+      nodeNum: pos.node_num,
+      type: 'POSITION',
+      snr: 0,
+      rssi: 0,
+      time: pos.server_time ?? new Date().toISOString(),
+      raw: pos as unknown as Record<string, unknown>,
+    });
+  }
+
+  recordTraceroute(tr: TracerouteEvent): void {
+    this.addTraffic({
+      nodeNum: tr.from_node,
+      type: 'TRACEROUTE',
+      snr: 0,
+      rssi: 0,
+      time: tr.server_time ?? new Date().toISOString(),
+      raw: tr as unknown as Record<string, unknown>,
+    });
   }
 
   handleMessage(msg: Message): void {
