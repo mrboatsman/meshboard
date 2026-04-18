@@ -120,6 +120,103 @@ pub struct PacketTotal {
     pub count: i64,
 }
 
+/// A raw packet row (for event-log style views where the caller wants to
+/// decode proto_bytes themselves).
+#[derive(Debug, Clone)]
+pub struct RawPacketRow {
+    pub id: i64,
+    pub packet_id: i64,
+    pub from_node: i64,
+    pub to_node: i64,
+    pub rx_time: Option<String>,
+    pub server_time: String,
+    pub via_mqtt: bool,
+    pub portnum: Option<i32>,
+    pub proto_bytes: Vec<u8>,
+}
+
+/// Fetch raw packets originating from a node, newest first, with optional
+/// portnum and before-cursor filters. Portnums are matched as-is; pass
+/// `Some(None)` entries in the slice to include encrypted (portnum IS NULL)
+/// packets. If `portnums` is empty, all are returned.
+pub async fn get_raw_packets_for_node(
+    pool: &SqlitePool,
+    node_num: u32,
+    portnums: &[Option<i32>],
+    before: Option<&str>,
+    limit: i64,
+) -> AppResult<Vec<RawPacketRow>> {
+    // Build WHERE clause dynamically — sqlx doesn't support IN () binding for
+    // variable-length slices without query_builder, so we assemble the SQL.
+    let mut sql = String::from(
+        "SELECT id, packet_id, from_node, to_node, rx_time, server_time, via_mqtt, portnum, proto_bytes \
+         FROM raw_packets WHERE from_node = ?",
+    );
+    if !portnums.is_empty() {
+        let has_null = portnums.iter().any(|p| p.is_none());
+        let non_null: Vec<i32> = portnums.iter().filter_map(|p| *p).collect();
+        sql.push_str(" AND (");
+        let mut parts = Vec::new();
+        if !non_null.is_empty() {
+            let placeholders = vec!["?"; non_null.len()].join(",");
+            parts.push(format!("portnum IN ({placeholders})"));
+        }
+        if has_null {
+            parts.push("portnum IS NULL".into());
+        }
+        sql.push_str(&parts.join(" OR "));
+        sql.push(')');
+    }
+    if before.is_some() {
+        sql.push_str(" AND server_time < ?");
+    }
+    sql.push_str(" ORDER BY server_time DESC LIMIT ?");
+
+    let mut q = sqlx::query_as::<_, RawPacketRowDb>(&sql).bind(node_num as i64);
+    if !portnums.is_empty() {
+        for p in portnums.iter().filter_map(|p| *p) {
+            q = q.bind(p);
+        }
+    }
+    if let Some(b) = before {
+        q = q.bind(b);
+    }
+    q = q.bind(limit);
+
+    let rows = q.fetch_all(pool).await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| RawPacketRow {
+            id: r.id,
+            packet_id: r.packet_id,
+            from_node: r.from_node,
+            to_node: r.to_node,
+            rx_time: r.rx_time,
+            server_time: r.server_time,
+            via_mqtt: r.via_mqtt,
+            portnum: r.portnum,
+            proto_bytes: r.proto_bytes,
+        })
+        .collect())
+}
+
+#[derive(sqlx::FromRow)]
+struct RawPacketRowDb {
+    id: i64,
+    packet_id: i64,
+    from_node: i64,
+    to_node: i64,
+    rx_time: Option<String>,
+    server_time: String,
+    via_mqtt: bool,
+    portnum: Option<i32>,
+    proto_bytes: Vec<u8>,
+}
+
+pub fn portnum_label_for(portnum: Option<i32>) -> String {
+    portnum_label(portnum)
+}
+
 fn portnum_label(portnum: Option<i32>) -> String {
     match portnum {
         Some(1) => "TEXT_MESSAGE".into(),

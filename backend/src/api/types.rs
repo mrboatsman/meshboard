@@ -103,6 +103,15 @@ pub struct TraceroutesQuery {
     pub limit: Option<i64>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct NodePacketsQuery {
+    /// Comma-separated portnum labels to include, e.g. "text,telemetry,position".
+    /// Omit or leave empty for all types. Unknown labels are ignored.
+    pub types: Option<String>,
+    pub before: Option<String>,
+    pub limit: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TileDownloadProgress {
     pub phase: String,

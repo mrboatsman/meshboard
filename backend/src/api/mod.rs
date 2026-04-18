@@ -1,3 +1,4 @@
+pub mod node_events;
 pub mod rest;
 pub mod tiles;
 pub mod types;
@@ -37,6 +38,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/nodes/{node_num}", get(rest::get_node))
         .route("/api/nodes/{node_num}/links", get(rest::get_node_links))
         .route("/api/nodes/{node_num}/traceroutes", get(rest::get_node_traceroutes))
+        .route("/api/nodes/{node_num}/events", get(node_events::get_node_events))
         .route("/api/messages", get(rest::get_messages))
         .route("/api/messages/send", post(rest::send_message))
         .route("/api/channels", get(rest::get_channels))
