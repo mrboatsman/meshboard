@@ -2,9 +2,10 @@
   import { page } from '$app/state';
   import { getMesh } from '$lib/stores/context';
   import { formatNodeId, formatTimestamp, formatDate } from '$lib/utils/format';
-  import type { Node, Message, TelemetryPoint } from '$lib/types/mesh';
+  import type { Node, TelemetryPoint } from '$lib/types/mesh';
   import NodeTraceroutes from '$lib/components/network/NodeTraceroutes.svelte';
   import TracerouteGeoMap from '$lib/components/network/TracerouteGeoMap.svelte';
+  import NodeEventLog from '$lib/components/network/NodeEventLog.svelte';
   import TelemetryChart from '$lib/components/telemetry/TelemetryChart.svelte';
   import NodeLink from '$lib/components/shared/NodeLink.svelte';
 
@@ -17,7 +18,6 @@
   let nodeLoading = $state(true);
   let nodeError = $state<string | null>(null);
 
-  let messages = $state<Message[]>([]);
   let telemetryHistory = $state<TelemetryPoint[]>([]);
   let links = $state<LinkEntry[]>([]);
   let traceroutes = $state<Traceroute[]>([]);
@@ -75,18 +75,16 @@
 
     Promise.all([
       fetchJson<Node>(`/api/nodes/${n}`),
-      fetchJson<Message[]>(`/api/messages?from_node=${n}&limit=50`),
       fetchJson<TelemetryPoint[]>(`/api/telemetry?node_num=${n}&limit=2000`),
       fetchJson<LinkEntry[]>(`/api/nodes/${n}/links`),
       fetchJson<Traceroute[]>(`/api/nodes/${n}/traceroutes`),
-    ]).then(([n0, m, t, l, tr]) => {
+    ]).then(([n0, t, l, tr]) => {
       if (n0) {
         node = n0;
         nodeError = null;
       } else if (!cached) {
         nodeError = 'Node not found';
       }
-      messages = m ?? [];
       telemetryHistory = t ?? [];
       links = l ?? [];
       traceroutes = tr ?? [];
@@ -374,22 +372,10 @@
       {/if}
     </section>
 
-    <!-- RECENT MESSAGES -->
+    <!-- RECENT PACKETS -->
     <section class="panel">
-      <h2>RECENT MESSAGES FROM THIS NODE</h2>
-      {#if messages.length === 0}
-        <p class="empty">// NO MESSAGES RECORDED</p>
-      {:else}
-        <ul class="msg-list">
-          {#each messages as msg}
-            <li class="msg">
-              <span class="msg-time">{formatTimestamp(msg.rx_time)}</span>
-              <span class="msg-ch">#{msg.channel}</span>
-              <span class="msg-text">{msg.text}</span>
-            </li>
-          {/each}
-        </ul>
-      {/if}
+      <h2>RECENT PACKETS FROM THIS NODE</h2>
+      <NodeEventLog {nodeNum} />
     </section>
   {/if}
 </section>
@@ -557,36 +543,6 @@
 
   .tbl tr:nth-child(even) td {
     background: var(--surface-container-lowest);
-  }
-
-  .msg-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-
-  .msg {
-    display: grid;
-    grid-template-columns: 80px 40px 1fr;
-    gap: var(--space-3);
-    padding: var(--space-2) 0;
-    border-bottom: 1px solid rgb(59 75 55 / 0.08);
-    font-size: 13px;
-  }
-
-  .msg-time,
-  .msg-ch {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    color: var(--on-surface-variant);
-  }
-
-  .msg-text {
-    color: var(--on-surface);
-    word-break: break-word;
   }
 
   .kind-chips {
