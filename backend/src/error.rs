@@ -24,6 +24,15 @@ pub enum AppError {
 
     #[error("bad request: {0}")]
     BadRequest(String),
+
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
+
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+
+    #[error("rate limit exceeded")]
+    RateLimited,
 }
 
 impl IntoResponse for AppError {
@@ -36,6 +45,9 @@ impl IntoResponse for AppError {
             AppError::AlreadyConnected => (StatusCode::CONFLICT, self.to_string()),
             AppError::DeviceNotFound(_) => (StatusCode::NOT_FOUND, self.to_string()),
             AppError::BadRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
+            AppError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, self.to_string()),
+            AppError::Forbidden(_) => (StatusCode::FORBIDDEN, self.to_string()),
+            AppError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, self.to_string()),
         };
 
         let body = axum::Json(json!({

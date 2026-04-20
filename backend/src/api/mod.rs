@@ -1,7 +1,11 @@
+pub mod auth;
 pub mod node_events;
+pub mod openapi;
 pub mod rest;
 pub mod tiles;
+pub mod tokens;
 pub mod types;
+pub mod v1;
 pub mod ws;
 
 #[cfg(feature = "frontend")]
@@ -9,21 +13,28 @@ pub mod frontend;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderName, Method};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
+use utoipa::OpenApi;
+use utoipa_swagger_ui::SwaggerUi;
 
 use crate::AppState;
 
 pub fn router(state: AppState) -> Router {
+    // Permissive CORS: the `/api/v1/*` namespace is bearer-auth'd and meant
+    // to be reachable from arbitrary hosts on the operator's network. The
+    // legacy UI routes still ride on the same router; browsers hitting them
+    // same-origin don't care about CORS, and cross-origin reads are harmless
+    // for this single-user dashboard.
     let cors = CorsLayer::new()
-        .allow_origin([
-            "http://localhost:5173".parse().unwrap(),
-            "http://localhost:4173".parse().unwrap(),
-        ])
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-        .allow_headers([HeaderName::from_static("content-type")]);
+        .allow_origin(Any)
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_headers([
+            HeaderName::from_static("content-type"),
+            HeaderName::from_static("authorization"),
+        ]);
 
     let router = Router::new()
         .route("/api/status", get(rest::get_status))
@@ -38,6 +49,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/nodes/{node_num}", get(rest::get_node))
         .route("/api/nodes/{node_num}/links", get(rest::get_node_links))
         .route("/api/nodes/{node_num}/traceroutes", get(rest::get_node_traceroutes))
+        .route("/api/nodes/{node_num}/transport", get(rest::get_node_transport))
         .route("/api/nodes/{node_num}/events", get(node_events::get_node_events))
         .route("/api/messages", get(rest::get_messages))
         .route("/api/messages/send", post(rest::send_message))
@@ -68,7 +80,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tcp-proxy/config", get(rest::get_tcp_proxy_config).post(rest::set_tcp_proxy_config))
         .route("/api/nicklist/config", get(rest::get_nicklist_config).post(rest::set_nicklist_config))
         .route("/api/nicklist/cleanup", post(rest::trigger_nicklist_cleanup))
-        .route("/api/ws", get(ws::ws_handler));
+        .route("/api/tokens", get(tokens::list_tokens).post(tokens::create_token))
+        .route("/api/tokens/{id}", delete(tokens::revoke_token))
+        .route("/api/ws", get(ws::ws_handler))
+        .merge(v1::router(state.clone()))
+        .merge(
+            SwaggerUi::new("/api/docs")
+                .url("/api/openapi.json", openapi::ApiDoc::openapi()),
+        );
 
     // With the `frontend` feature, any non-/api GET falls through to the
     // embedded SvelteKit bundle (with SPA fallback to index.html).

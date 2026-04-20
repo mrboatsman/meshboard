@@ -6,6 +6,7 @@ pub mod packets;
 pub mod positions;
 pub mod settings;
 pub mod telemetry;
+pub mod tokens;
 pub mod traceroutes;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};

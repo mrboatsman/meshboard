@@ -53,6 +53,48 @@ pub async fn get_nodes(pool: &SqlitePool) -> AppResult<Vec<Node>> {
     Ok(rows.into_iter().map(|r| r.into()).collect())
 }
 
+/// Per-node transport stats: how many packets arrived via MQTT vs mesh,
+/// plus the most recent timestamp seen on each transport.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NodeTransport {
+    pub node_num: u32,
+    pub mqtt_count: u32,
+    pub mesh_count: u32,
+    pub last_mqtt: Option<String>,
+    pub last_mesh: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct NodeTransportRow {
+    mqtt_count: i64,
+    mesh_count: i64,
+    last_mqtt: Option<String>,
+    last_mesh: Option<String>,
+}
+
+pub async fn get_node_transport(pool: &SqlitePool, node_num: u32) -> AppResult<NodeTransport> {
+    let row: NodeTransportRow = sqlx::query_as(
+        "SELECT
+            COUNT(CASE WHEN via_mqtt = 1 THEN 1 END) as mqtt_count,
+            COUNT(CASE WHEN via_mqtt = 0 THEN 1 END) as mesh_count,
+            MAX(CASE WHEN via_mqtt = 1 THEN server_time END) as last_mqtt,
+            MAX(CASE WHEN via_mqtt = 0 THEN server_time END) as last_mesh
+         FROM raw_packets
+         WHERE from_node = ?",
+    )
+    .bind(node_num as i64)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(NodeTransport {
+        node_num,
+        mqtt_count: row.mqtt_count as u32,
+        mesh_count: row.mesh_count as u32,
+        last_mqtt: row.last_mqtt,
+        last_mesh: row.last_mesh,
+    })
+}
+
 pub async fn get_node(pool: &SqlitePool, node_num: u32) -> AppResult<Option<Node>> {
     let row = sqlx::query_as::<_, NodeRow>(
         "SELECT node_num, long_name, short_name, hw_model, firmware_version, role, hop_count, last_heard, snr, rssi

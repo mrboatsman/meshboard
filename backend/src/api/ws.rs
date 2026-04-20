@@ -11,10 +11,13 @@ pub async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
 ) -> Response {
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+    ws.on_upgrade(move |socket| run_socket(socket, state))
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState) {
+/// Fan broadcast events out to a single connected WebSocket client. Shared
+/// between the UI-facing `/api/ws` and the bot-facing `/api/v1/ws` so both
+/// see exactly the same event stream.
+pub async fn run_socket(socket: WebSocket, state: AppState) {
     let (mut sender, mut receiver) = socket.split();
     let mut rx = state.broadcast_tx.subscribe();
 

@@ -53,6 +53,15 @@ pub async fn get_node(
     Ok(Json(ApiResponse { data: node }))
 }
 
+/// GET /api/nodes/{node_num}/transport — MQTT vs mesh packet counts + last-seen.
+pub async fn get_node_transport(
+    State(state): State<AppState>,
+    Path(node_num): Path<u32>,
+) -> AppResult<Json<ApiResponse<crate::db::nodes::NodeTransport>>> {
+    let stats = crate::db::nodes::get_node_transport(&state.db, node_num).await?;
+    Ok(Json(ApiResponse { data: stats }))
+}
+
 pub async fn get_telemetry(
     State(state): State<AppState>,
     Query(params): Query<TelemetryQuery>,
@@ -575,14 +584,19 @@ pub async fn get_irc_config(
         .await?
         .and_then(|v| v.parse().ok())
         .unwrap_or(6667);
+    let require_auth = crate::db::settings::get_setting(&state.db, "irc_require_auth")
+        .await?
+        .map(|v| v == "true")
+        .unwrap_or(false);
 
     Ok(Json(ApiResponse {
-        data: IrcConfig { enabled, port },
+        data: IrcConfig { enabled, port, require_auth },
     }))
 }
 
 /// POST /api/irc/config — update IRC server configuration.
-/// Note: changes take effect on next backend restart.
+/// Note: changes to enabled/port take effect on next backend restart;
+/// require_auth takes effect for newly registering IRC clients immediately.
 pub async fn set_irc_config(
     State(state): State<AppState>,
     Json(config): Json<IrcConfig>,
@@ -594,6 +608,12 @@ pub async fn set_irc_config(
     )
     .await?;
     crate::db::settings::set_setting(&state.db, "irc_port", &config.port.to_string()).await?;
+    crate::db::settings::set_setting(
+        &state.db,
+        "irc_require_auth",
+        if config.require_auth { "true" } else { "false" },
+    )
+    .await?;
 
     Ok(Json(ApiResponse { data: config }))
 }
@@ -797,6 +817,13 @@ pub async fn set_nicklist_config(
 pub async fn trigger_nicklist_cleanup(
     State(state): State<AppState>,
 ) -> AppResult<Json<ApiResponse<&'static str>>> {
+    // Stamp reset time so NAMES/LIST collapse to recent writers only.
+    let _ = crate::db::settings::set_setting(
+        &state.db,
+        "nicklist_reset_at",
+        &chrono::Utc::now().to_rfc3339(),
+    )
+    .await;
     let _ = state.broadcast_tx.send(WsEvent::NicklistCleanup);
     tracing::info!("Manual nicklist cleanup triggered");
     Ok(Json(ApiResponse { data: "cleanup requested" }))

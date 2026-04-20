@@ -217,6 +217,18 @@ async fn load_nicklist_config(db: &SqlitePool) -> (bool, i64) {
 /// When cleanup is enabled, this is the set of nodes that have sent a text
 /// message on the channel within `ttl_days`. When disabled, it falls back to
 /// "all nodes heard recently" (device-level activity).
+/// Read the most recent nicklist-reset timestamp. Set by CLEAN / the REST
+/// cleanup trigger. Used as a floor on the writer-window cutoff so a reset
+/// drops the visible nicklist to (near) zero until nodes write again.
+async fn load_nicklist_reset_at(db: &SqlitePool) -> Option<chrono::DateTime<Utc>> {
+    db::settings::get_setting(db, "nicklist_reset_at")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
 async fn active_nicks_for_channel(
     db: &SqlitePool,
     channel: u32,
@@ -224,7 +236,15 @@ async fn active_nicks_for_channel(
 ) -> HashSet<String> {
     let (enabled, ttl_days) = load_nicklist_config(db).await;
     if enabled {
-        let since = Utc::now() - chrono::Duration::days(ttl_days.max(0));
+        // Mesh semantic: a node is "in" a channel only if it has written
+        // text on that channel — secondary channels need a shared PSK and
+        // we have no other proof of membership. Cutoff is the later of
+        // (now - ttl_days) and the last manual nicklist reset.
+        let ttl_cutoff = Utc::now() - chrono::Duration::days(ttl_days.max(0));
+        let since = match load_nicklist_reset_at(db).await {
+            Some(reset) if reset > ttl_cutoff => reset,
+            _ => ttl_cutoff,
+        };
         let writers = db::messages::recent_writers_for_channel(db, channel, since)
             .await
             .unwrap_or_default();
@@ -233,6 +253,7 @@ async fn active_nicks_for_channel(
             .filter_map(|n| node_to_nick.get(&n).cloned())
             .collect()
     } else {
+        // Cleanup disabled: fall back to "every node we've heard recently".
         let nodes = db::nodes::get_nodes(db).await.unwrap_or_default();
         nodes
             .iter()
@@ -265,8 +286,9 @@ async fn handle_client(
     let mut client_nick: Option<String> = None;
     let mut client_user: Option<String> = None;
     let mut client_realname: Option<String> = None;
+    let mut client_pass: Option<String> = None;
 
-    // Read NICK and USER before proceeding.
+    // Read NICK, USER, and optionally PASS before proceeding.
     loop {
         let line = match lines.next_line().await? {
             Some(l) => l,
@@ -275,7 +297,10 @@ async fn handle_client(
         let line = line.trim_end_matches('\r').to_string();
         tracing::debug!("IRC <- {}", line);
 
-        if let Some(rest) = line.strip_prefix("NICK ") {
+        if let Some(rest) = line.strip_prefix("PASS ") {
+            // Strip optional leading ':'.
+            client_pass = Some(rest.trim().trim_start_matches(':').to_string());
+        } else if let Some(rest) = line.strip_prefix("NICK ") {
             client_nick = Some(rest.trim().to_string());
         } else if line.starts_with("USER ") {
             // USER <username> <mode> <unused> :<realname>
@@ -314,6 +339,44 @@ async fn handle_client(
     let user = client_user.unwrap_or_else(|| nick.clone());
     let _realname = client_realname.unwrap_or_else(|| nick.clone());
 
+    // Enforce PASS auth if the operator enabled it in settings. When the
+    // token lookup succeeds we require the `send` scope (IRC is a chat
+    // surface; read-only makes no sense here). Channel allow-lists are
+    // enforced per-PRIVMSG below.
+    let require_auth = db::settings::get_setting(&state.db, "irc_require_auth")
+        .await
+        .ok()
+        .flatten()
+        .map(|v| v == "true")
+        .unwrap_or(false);
+
+    let authed_token = match client_pass.as_deref() {
+        Some(p) if !p.is_empty() => {
+            match db::tokens::lookup_by_plaintext(&state.db, p).await {
+                Ok(Some(t)) if t.has_scope("send") => {
+                    let _ = db::tokens::touch_last_used(&state.db, t.id).await;
+                    Some(t)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+
+    if require_auth && authed_token.is_none() {
+        // 464 ERR_PASSWDMISMATCH — the canonical IRC auth-failure numeric.
+        let _ = writer
+            .write_all(
+                format!(
+                    ":{} 464 {} :Password incorrect\r\n",
+                    SERVER_NAME, nick
+                )
+                .as_bytes(),
+            )
+            .await;
+        return Ok(());
+    }
+
     // Try to find "our" node (the BLE-connected node). Use setting or fall back.
     let my_node_num: Option<u32> = db::settings::get_setting(&state.db, "my_node_num")
         .await
@@ -337,27 +400,38 @@ async fn handle_client(
     writer.write_all(server_numeric("002", &my_nick, &format!(":Your host is {}, running meshboard", SERVER_NAME)).as_bytes()).await?;
     writer.write_all(server_numeric("003", &my_nick, ":This server was created just now").as_bytes()).await?;
     writer.write_all(server_numeric("004", &my_nick, &format!("{} meshboard-0.1 o o", SERVER_NAME)).as_bytes()).await?;
+    // RPL_ISUPPORT — declare SAFELIST so clients won't refuse LIST.
+    writer
+        .write_all(
+            server_numeric(
+                "005",
+                &my_nick,
+                "CHANTYPES=# PREFIX=(o)@ CHANMODES=,,,t CASEMAPPING=ascii \
+                 NETWORK=meshboard SAFELIST :are supported by this server",
+            )
+            .as_bytes(),
+        )
+        .await?;
 
-    // Auto-join all active configured channels. Falls back to #longfast if
+    // Auto-join all active configured channels. Falls back to channel 0 if
     // the device config hasn't arrived yet.
     let active = db::channels::list_active(&state.db).await.unwrap_or_default();
-    let auto_join: Vec<String> = if active.is_empty() {
-        vec!["#longfast".to_string()]
+    let auto_join_idx: Vec<u32> = if active.is_empty() {
+        vec![0]
     } else {
-        let mut v: Vec<String> = Vec::new();
-        for c in &active {
-            v.push(channel_name(&state.db, c.idx as u32).await);
-        }
-        v
+        active.iter().map(|c| c.idx as u32).collect()
     };
-    let mut known_nicks: HashMap<String, HashSet<String>> = HashMap::new();
-    for chan in &auto_join {
-        let set = send_join(&mut writer, &my_nick, &user, chan, &state.db, &node_to_nick).await?;
-        known_nicks.insert(chan.clone(), set);
+    // Track joined channels by mesh index → display name actually sent to
+    // the client. Indexing by idx (not name) means rename/auto-join-fallback
+    // can't desync routing.
+    let mut joined: HashMap<u32, String> = HashMap::new();
+    let mut known_nicks: HashMap<u32, HashSet<String>> = HashMap::new();
+    for idx in auto_join_idx {
+        let chan = channel_name(&state.db, idx).await;
+        let set = send_join(&mut writer, &my_nick, &user, &chan, &state.db, &node_to_nick).await?;
+        known_nicks.insert(idx, set);
+        joined.insert(idx, chan);
     }
-
-    // Track which channels this client has joined
-    let mut joined_channels: Vec<String> = auto_join;
 
     // packet_ids this client sent, so we can skip echoing them back as PRIVMSGs
     // (otherwise the IRC client would see its own message twice).
@@ -395,24 +469,59 @@ async fn handle_client(
                         // Client responded to our ping, all good.
                     }
                     "JOIN" => {
-                        let chan = params.split(',').next().unwrap_or("").split(' ').next().unwrap_or("").trim().to_string();
-                        if !chan.is_empty() && chan.starts_with('#') && !joined_channels.contains(&chan) {
-                            let set = send_join(&mut writer, &my_nick, &user, &chan, &state.db, &node_to_nick).await?;
-                            known_nicks.insert(chan.clone(), set);
-                            joined_channels.push(chan);
+                        let raw = params
+                            .split(',')
+                            .next()
+                            .unwrap_or("")
+                            .split(' ')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if raw.is_empty() || !raw.starts_with('#') {
+                            continue;
+                        }
+                        let Some(idx) = channel_index(&state.db, &raw).await else {
+                            writer
+                                .write_all(
+                                    server_numeric(
+                                        "403",
+                                        &my_nick,
+                                        &format!("{} :No such channel", raw),
+                                    )
+                                    .as_bytes(),
+                                )
+                                .await?;
+                            continue;
+                        };
+                        if !joined.contains_key(&idx) {
+                            let canonical = channel_name(&state.db, idx).await;
+                            let set = send_join(&mut writer, &my_nick, &user, &canonical, &state.db, &node_to_nick).await?;
+                            known_nicks.insert(idx, set);
+                            joined.insert(idx, canonical);
                         }
                     }
                     "PART" => {
                         let chan = params.split(' ').next().unwrap_or("").trim().to_string();
-                        if let Some(idx) = joined_channels.iter().position(|c| c == &chan) {
-                            joined_channels.remove(idx);
-                            known_nicks.remove(&chan);
-                            writer.write_all(format!(":{}!{}@mesh PART {}\r\n", my_nick, user, chan).as_bytes()).await?;
+                        if let Some(idx) = channel_index(&state.db, &chan).await {
+                            if let Some(name) = joined.remove(&idx) {
+                                known_nicks.remove(&idx);
+                                writer.write_all(format!(":{}!{}@mesh PART {}\r\n", my_nick, user, name).as_bytes()).await?;
+                            }
                         }
                     }
                     "CLEAN" => {
-                        // User-invoked nicklist cleanup. Broadcast so every
-                        // connected IRC session (including this one) prunes.
+                        // User-invoked nicklist cleanup. Stamp the reset
+                        // time so subsequent NAMES/LIST queries collapse to
+                        // recent writers only, then broadcast so every
+                        // connected IRC session prunes its session-local
+                        // nick set.
+                        let _ = db::settings::set_setting(
+                            &state.db,
+                            "nicklist_reset_at",
+                            &Utc::now().to_rfc3339(),
+                        )
+                        .await;
                         let _ = state.broadcast_tx.send(WsEvent::NicklistCleanup);
                         writer.write_all(format!(":{} NOTICE {} :Nicklist cleanup triggered\r\n", SERVER_NAME, my_nick).as_bytes()).await?;
                     }
@@ -422,6 +531,16 @@ async fn handle_client(
                         if target.starts_with('#') {
                             // Channel message -> mesh broadcast
                             if let Some(ch_idx) = channel_index(&state.db, &target).await {
+                                // Enforce this token's channel allow list, if any.
+                                if let Some(tok) = &authed_token {
+                                    if !tok.can_write_channel(ch_idx) {
+                                        writer.write_all(format!(
+                                            ":{} 404 {} {} :Cannot send to channel (token ACL)\r\n",
+                                            SERVER_NAME, my_nick, target
+                                        ).as_bytes()).await?;
+                                        continue;
+                                    }
+                                }
                                 match crate::outgoing::send_text_message(
                                     &state.db,
                                     &state.ble_command_tx,
@@ -461,7 +580,9 @@ async fn handle_client(
                         let chan = params.split(' ').next().unwrap_or("").trim();
                         if !chan.is_empty() {
                             let set = send_names(&mut writer, &my_nick, chan, &state.db, &node_to_nick).await?;
-                            known_nicks.insert(chan.to_string(), set);
+                            if let Some(idx) = channel_index(&state.db, chan).await {
+                                known_nicks.insert(idx, set);
+                            }
                         }
                     }
                     "WHO" => {
@@ -473,6 +594,47 @@ async fn handle_client(
                     "WHOIS" => {
                         let target_nick = params.split(' ').next().unwrap_or("").trim();
                         send_whois(&mut writer, &my_nick, target_nick, &state.db, &nick_to_node).await?;
+                    }
+                    "LIST" => {
+                        // RPL_LISTSTART
+                        writer
+                            .write_all(
+                                server_numeric("321", &my_nick, "Channel :Users  Name")
+                                    .as_bytes(),
+                            )
+                            .await?;
+                        let active = db::channels::list_active(&state.db)
+                            .await
+                            .unwrap_or_default();
+                        for c in &active {
+                            let chan = channel_name(&state.db, c.idx as u32).await;
+                            let nicks = active_nicks_for_channel(
+                                &state.db,
+                                c.idx as u32,
+                                &node_to_nick,
+                            )
+                            .await;
+                            // Plus our own client nick (always present).
+                            let user_count = nicks.len() + if nicks.contains(&my_nick) { 0 } else { 1 };
+                            writer
+                                .write_all(
+                                    server_numeric(
+                                        "322",
+                                        &my_nick,
+                                        &format!(
+                                            "{} {} :Meshtastic mesh channel",
+                                            chan, user_count
+                                        ),
+                                    )
+                                    .as_bytes(),
+                                )
+                                .await?;
+                        }
+                        writer
+                            .write_all(
+                                server_numeric("323", &my_nick, ":End of /LIST").as_bytes(),
+                            )
+                            .await?;
                     }
                     "NICK" => {
                         // Silently accept but we won't change the nick.
@@ -511,21 +673,49 @@ async fn handle_client(
                         if sent_packet_ids.remove(&msg.packet_id) {
                             continue;
                         }
-                        let chan = channel_name(&state.db, msg.channel).await;
-                        if !joined_channels.contains(&chan) {
-                            // Check if it's a DM to us
-                            if my_node_num == Some(msg.to_node) {
-                                let sender_nick = node_to_nick.get(&msg.from_node)
-                                    .cloned()
-                                    .unwrap_or_else(|| format!("node_{:08x}", msg.from_node));
-                                let sender_ident = ident_from_node_num(&state.db, msg.from_node).await;
+
+                        // Direct messages (to_node != broadcast) route as IRC
+                        // PRIVMSG between users, never into a channel. A DM is
+                        // visible to the IRC client only when it involves our
+                        // own node — as sender (we sent from web UI / another
+                        // IRC client) or receiver.
+                        const BROADCAST: u32 = 0xFFFFFFFF;
+                        if msg.to_node != BROADCAST {
+                            let me = my_node_num;
+                            let is_outgoing_from_us = me == Some(msg.from_node);
+                            let is_incoming_to_us = me == Some(msg.to_node);
+                            if !is_outgoing_from_us && !is_incoming_to_us {
+                                // DM between other nodes — not ours to see.
+                                continue;
+                            }
+                            let peer_node = if is_outgoing_from_us {
+                                msg.to_node
+                            } else {
+                                msg.from_node
+                            };
+                            let peer_nick = node_to_nick.get(&peer_node)
+                                .cloned()
+                                .unwrap_or_else(|| format!("node_{:08x}", peer_node));
+                            let peer_ident = ident_from_node_num(&state.db, peer_node).await;
+                            if is_outgoing_from_us {
+                                // Echo our own DM so the IRC client sees what
+                                // another client (web UI) sent as us.
                                 writer.write_all(format!(
                                     ":{}!{}@mesh PRIVMSG {} :{}\r\n",
-                                    sender_nick, sender_ident, my_nick, msg.text
+                                    my_nick, my_nick, peer_nick, msg.text
+                                ).as_bytes()).await?;
+                            } else {
+                                writer.write_all(format!(
+                                    ":{}!{}@mesh PRIVMSG {} :{}\r\n",
+                                    peer_nick, peer_ident, my_nick, msg.text
                                 ).as_bytes()).await?;
                             }
                             continue;
                         }
+
+                        let Some(chan) = joined.get(&msg.channel).cloned() else {
+                            continue;
+                        };
                         let sender_nick = node_to_nick.get(&msg.from_node)
                             .cloned()
                             .unwrap_or_else(|| format!("node_{:08x}", msg.from_node));
@@ -534,7 +724,7 @@ async fn handle_client(
                         // If the writer isn't currently in this channel's
                         // visible nicklist, emit a JOIN first so the client
                         // adds them before the PRIVMSG appears.
-                        let set = known_nicks.entry(chan.clone()).or_default();
+                        let set = known_nicks.entry(msg.channel).or_default();
                         if !set.contains(&sender_nick) {
                             writer.write_all(format!(
                                 ":{}!{}@mesh JOIN {}\r\n",
@@ -549,12 +739,14 @@ async fn handle_client(
                         ).as_bytes()).await?;
                     }
                     Ok(WsEvent::NicklistCleanup) => {
-                        for chan in joined_channels.clone() {
-                            let desired = match channel_index(&state.db, &chan).await {
-                                Some(idx) => active_nicks_for_channel(&state.db, idx, &node_to_nick).await,
-                                None => continue,
-                            };
-                            let known = known_nicks.entry(chan.clone()).or_default();
+                        let snapshot: Vec<(u32, String)> = joined
+                            .iter()
+                            .map(|(i, n)| (*i, n.clone()))
+                            .collect();
+                        for (idx, chan) in snapshot {
+                            let desired =
+                                active_nicks_for_channel(&state.db, idx, &node_to_nick).await;
+                            let known = known_nicks.entry(idx).or_default();
                             let stale: Vec<String> = known.difference(&desired).cloned().collect();
                             for nk in stale {
                                 let ident = match nick_to_node.get(&nk) {
@@ -678,7 +870,7 @@ async fn send_names(
     // compute recent writers. If the channel isn't known yet, fall back to
     // the "heard recently" set.
     let ch_idx = channel_index(db, channel).await;
-    let name_set: HashSet<String> = match ch_idx {
+    let mut name_set: HashSet<String> = match ch_idx {
         Some(idx) => active_nicks_for_channel(db, idx, node_to_nick).await,
         None => {
             let nodes = db::nodes::get_nodes(db).await.unwrap_or_default();
@@ -689,6 +881,8 @@ async fn send_names(
                 .collect()
         }
     };
+    // The connected client itself is always present in the channel.
+    name_set.insert(nick.to_string());
     let mut names: Vec<String> = name_set.iter().cloned().collect();
     names.sort();
 

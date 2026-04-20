@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::db::traceroutes::Traceroute;
 use crate::models::{DeviceStatus, Message, Node, Position, TelemetryPoint};
@@ -28,12 +29,17 @@ pub struct NicklistConfig {
 
 // -- REST request/response types --
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
 pub struct MessagesQuery {
+    /// Restrict to a specific mesh channel index (0-7).
     pub channel: Option<u32>,
+    /// Full-text search across message bodies.
     pub search: Option<String>,
+    /// Return messages strictly older than this timestamp (for pagination).
     pub before: Option<DateTime<Utc>>,
+    /// Max rows to return. Clamped to 500.
     pub limit: Option<i64>,
+    /// Restrict to messages sent by this node_num.
     pub from_node: Option<u32>,
 }
 
@@ -49,6 +55,30 @@ pub struct TelemetryQuery {
 #[derive(Debug, Serialize)]
 pub struct ApiResponse<T: Serialize> {
     pub data: T,
+}
+
+// Concrete, documented envelope types for the OpenAPI-annotated v1 endpoints.
+// We can't derive `ToSchema` on `ApiResponse<T>` directly because that would
+// force a `ToSchema` bound on every other caller of `ApiResponse` (dozens of
+// handlers in `rest.rs`), so we ship small purpose-built mirrors instead.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MessagesEnvelope {
+    pub data: Vec<Message>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NodesEnvelope {
+    pub data: Vec<Node>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ChannelsEnvelope {
+    pub data: Vec<crate::models::ChannelInfo>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SendEnvelope {
+    pub data: crate::api::v1::SendResponse,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +104,10 @@ pub struct OnlineQuery {
 pub struct IrcConfig {
     pub enabled: bool,
     pub port: u16,
+    /// When true, IRC clients must send a valid `PASS <api-token>` during
+    /// registration. The token must have the `send` scope.
+    #[serde(default)]
+    pub require_auth: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
