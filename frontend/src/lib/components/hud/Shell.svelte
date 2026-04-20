@@ -500,4 +500,21 @@
     flex-direction: column;
     overflow: hidden;
   }
+
+  @media (max-width: 768px) {
+    .body {
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+    .content {
+      overflow: visible;
+      min-height: auto;
+    }
+    .brand {
+      display: none;
+    }
+    .divider {
+      display: none;
+    }
+  }
 </style>

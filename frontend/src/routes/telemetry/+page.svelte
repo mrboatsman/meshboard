@@ -235,10 +235,7 @@
               <button
                 class="node-chip"
                 class:on={telemetry.selectedNodes.has(node.num)}
-                onclick={() => {
-                  telemetry.toggleNode(node.num);
-                  mesh.selectNode(node.num);
-                }}
+                onclick={() => telemetry.toggleNode(node.num)}
               >
                 <span class="node-chip-name">{node.name}</span>
                 <span class="node-chip-val">{node.lastValue.toFixed(1)}</span>
@@ -518,4 +515,37 @@
   }
   .top-fill.accent { background: var(--accent); }
   .top-fill.accent2 { background: var(--accent-2); }
+
+  @media (max-width: 768px) {
+    .page {
+      flex: none;
+      min-height: auto;
+      width: 100%;
+      min-width: 0;
+      box-sizing: border-box;
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .main {
+      min-height: auto;
+      min-width: 0;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(320px, auto) minmax(260px, auto);
+    }
+    .side {
+      min-height: auto;
+      min-width: 0;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto auto auto;
+    }
+    .col-chart, .col-focus {
+      min-width: 0;
+    }
+    .chart-host {
+      min-width: 0;
+      overflow: hidden;
+    }
+    .kv-grid {
+      grid-template-columns: 1fr;
+    }
+  }
 </style>

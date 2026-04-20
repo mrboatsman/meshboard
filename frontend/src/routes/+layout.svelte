@@ -100,4 +100,15 @@
     flex-direction: column;
     overflow: hidden;
   }
+
+  @media (max-width: 768px) {
+    .stage {
+      overflow: visible;
+      min-height: auto;
+    }
+    .stage-main {
+      overflow: visible;
+      min-height: auto;
+    }
+  }
 </style>

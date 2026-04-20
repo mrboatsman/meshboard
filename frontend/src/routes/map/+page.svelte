@@ -189,4 +189,10 @@
   }
   .seg-btn:hover { color: var(--text); }
   .seg-btn.on { background: var(--panel-hi); color: var(--accent); }
+
+  @media (max-width: 768px) {
+    .controls {
+      z-index: 3;
+    }
+  }
 </style>

@@ -49,13 +49,24 @@
         return '#00FF41';
     }
   }
+
+  let collapsed = $state(false);
 </script>
 
-<div class="list-panel" aria-label="Nodes in view">
-  <div class="header">
-    <span class="title">IN VIEW</span>
+<div class="list-panel" class:collapsed aria-label="Nodes in view">
+  <button
+    type="button"
+    class="header"
+    aria-expanded={!collapsed}
+    onclick={() => (collapsed = !collapsed)}
+  >
+    <span class="header-left">
+      <span class="chev" aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+      <span class="title">IN VIEW</span>
+    </span>
     <span class="count">{rows.length}</span>
-  </div>
+  </button>
+  {#if !collapsed}
   <div class="scroll">
     {#if rows.length === 0}
       <div class="empty">No nodes in current viewport</div>
@@ -86,6 +97,7 @@
       </ul>
     {/if}
   </div>
+  {/if}
 </div>
 
 <style>
@@ -111,9 +123,32 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 8px;
     padding: 6px 10px;
     background: var(--panel-hi, var(--surface-container-high));
+    border: none;
     border-bottom: 1px solid var(--border);
+    width: 100%;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+  .list-panel.collapsed .header {
+    border-bottom: none;
+  }
+  .header:hover .title {
+    color: #fff;
+  }
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .chev {
+    color: var(--accent);
+    font-size: 10px;
+    width: 10px;
   }
   .title {
     letter-spacing: 1.5px;
@@ -207,5 +242,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  @media (max-width: 768px) {
+    .list-panel {
+      max-height: 55%;
+    }
   }
 </style>

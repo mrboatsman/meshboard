@@ -546,6 +546,20 @@
     overflow-x: hidden;
   }
 
+  @media (max-width: 768px) {
+    .drawer {
+      position: fixed;
+      top: 44px;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      width: auto;
+      z-index: 100;
+      border-left: none;
+      border-top: 1px solid var(--border);
+    }
+  }
+
   .close {
     font-family: var(--font-mono);
     font-size: 10px;

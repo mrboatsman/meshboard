@@ -679,4 +679,29 @@
     flex: 1;
     min-height: 0;
   }
+
+  @media (max-width: 768px) {
+    .dashboard {
+      flex: none;
+      min-height: auto;
+      width: 100%;
+      box-sizing: border-box;
+    }
+    .grid {
+      flex: none;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: repeat(7, minmax(220px, auto));
+      min-height: auto;
+      width: 100%;
+      min-width: 0;
+    }
+    .signal { grid-column: 1; grid-row: 1; }
+    .health { grid-column: 1; grid-row: 2; }
+    .alerts { grid-column: 1; grid-row: 3; }
+    .traffic { grid-column: 1; grid-row: 4; }
+    .map { grid-column: 1; grid-row: 5; }
+    .calendar { grid-column: 1; grid-row: 6; }
+    .ops { grid-column: 1; grid-row: 7; }
+    .ops-grid { grid-template-columns: 1fr; }
+  }
 </style>

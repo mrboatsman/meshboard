@@ -356,4 +356,20 @@
   .log-to { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .log-hops { color: var(--accent); }
   .log-hops.critical { color: var(--critical); }
+
+  @media (max-width: 768px) {
+    .page {
+      flex: none;
+      min-height: auto;
+      width: 100%;
+      min-width: 0;
+      box-sizing: border-box;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(300px, auto) auto auto;
+    }
+    .top-row, .bottom-row {
+      grid-template-columns: minmax(0, 1fr);
+      grid-auto-rows: minmax(260px, auto);
+    }
+  }
 </style>

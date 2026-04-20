@@ -123,13 +123,29 @@
   let scrollEl: HTMLDivElement | undefined = $state();
 
   // Scroll to the far right once the SVG has rendered so the latest week is in view.
+  // Re-pin on resize (e.g. desktop ↔ mobile) until the user scrolls manually.
+  let userScrolled = $state(false);
   $effect(() => {
     svgWidth;
     if (loading) return;
     if (!scrollEl) return;
-    requestAnimationFrame(() => {
-      if (scrollEl) scrollEl.scrollLeft = scrollEl.scrollWidth;
-    });
+    const pin = () => {
+      if (!scrollEl || userScrolled) return;
+      scrollEl.scrollLeft = scrollEl.scrollWidth;
+    };
+    requestAnimationFrame(pin);
+    const ro = new ResizeObserver(() => requestAnimationFrame(pin));
+    ro.observe(scrollEl);
+    const onScroll = () => {
+      if (!scrollEl) return;
+      const atRight = scrollEl.scrollWidth - scrollEl.scrollLeft - scrollEl.clientWidth < 4;
+      userScrolled = !atRight;
+    };
+    scrollEl.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      ro.disconnect();
+      scrollEl?.removeEventListener('scroll', onScroll);
+    };
   });
 </script>
 
