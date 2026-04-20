@@ -102,6 +102,45 @@ pub async fn ensure_paired(_device_id: &str, _pin: Option<String>) -> Result<(),
     Ok(())
 }
 
+/// Remove the BlueZ bond for `device_id` so the next connect triggers a fresh
+/// pairing. Needed after a Meshtastic factory reset: the node wipes its bond
+/// but BlueZ still holds stale keys, causing service discovery to hang.
+#[cfg(target_os = "linux")]
+pub async fn forget_bond(device_id: &str) -> Result<(), AppError> {
+    let mac = parse_mac(device_id)
+        .ok_or_else(|| AppError::Ble(format!("can't parse MAC from device id: {device_id}")))?;
+
+    let session = bluer::Session::new()
+        .await
+        .map_err(|e| AppError::Ble(format!("bluer session: {e}")))?;
+
+    let adapter = session
+        .default_adapter()
+        .await
+        .map_err(|e| AppError::Ble(format!("bluer adapter: {e}")))?;
+
+    let addr: bluer::Address = mac
+        .parse()
+        .map_err(|e| AppError::Ble(format!("parse MAC {mac}: {e}")))?;
+
+    // remove_device tears down the bond and drops the cached GATT DB. If the
+    // device was never known to BlueZ the call still succeeds.
+    adapter
+        .remove_device(addr)
+        .await
+        .map_err(|e| AppError::Ble(format!("remove_device: {e}")))?;
+
+    tracing::info!("Removed BlueZ bond for {mac}");
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn forget_bond(_device_id: &str) -> Result<(), AppError> {
+    Err(AppError::Ble(
+        "forget_bond is only supported on Linux (BlueZ). On macOS, use System Settings → Bluetooth → Forget This Device.".into(),
+    ))
+}
+
 /// Extract a colon-delimited MAC from btleplug's Linux peripheral id format,
 /// `hci0/dev_FD_EB_3D_46_8A_4A` → `FD:EB:3D:46:8A:4A`.
 #[cfg(target_os = "linux")]

@@ -157,6 +157,11 @@ impl TcpManager {
                 // drop the packet — same behaviour as BLE when disconnected.
                 tracing::debug!("TCP SendPacket while idle — dropping");
             }
+            BleCommand::ForgetBond { reply, .. } => {
+                let _ = reply.send(Err(AppError::Ble(
+                    "forget_bond only applies to BLE transport".into(),
+                )));
+            }
         }
     }
 
@@ -223,6 +228,11 @@ impl TcpManager {
                                 tracing::warn!("tcp send failed: {e}");
                                 return Err(e);
                             }
+                        }
+                        BleCommand::ForgetBond { reply, .. } => {
+                            let _ = reply.send(Err(AppError::Ble(
+                                "forget_bond only applies to BLE transport".into(),
+                            )));
                         }
                     }
                 }

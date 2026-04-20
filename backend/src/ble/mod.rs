@@ -49,6 +49,14 @@ pub enum BleCommand {
     Disconnect,
     /// Send a raw protobuf packet to the device.
     SendPacket(Vec<u8>),
+    /// Disconnect (if connected) and remove the BlueZ bond for the given
+    /// device. Use this after a Meshtastic factory reset — the node wipes its
+    /// bond but BlueZ keeps stale keys, causing service discovery to hang.
+    /// No-op with an error on non-Linux.
+    ForgetBond {
+        device_id: String,
+        reply: oneshot::Sender<Result<(), AppError>>,
+    },
 }
 
 /// Internal state tracking for the BLE connection.
@@ -292,6 +300,38 @@ impl BleManager {
                 } else {
                     tracing::warn!("Cannot send packet: not connected");
                 }
+            }
+            BleCommand::ForgetBond { device_id, reply } => {
+                // Pause the reconnect loop so it doesn't race our teardown.
+                self.suppress_reconnect = true;
+
+                // Drop any live connection first — remove_device kicks the
+                // device but leaves our peripheral handle in a zombie state
+                // that breaks the next connect attempt.
+                if let Some(ctx) = self.connection.take() {
+                    if ctx.device_id == device_id {
+                        tracing::info!("Disconnecting {} before bond removal", ctx.device_id);
+                        let _ = ctx.peripheral.disconnect().await;
+                    } else {
+                        // Different device — put it back untouched.
+                        self.connection = Some(ctx);
+                    }
+                }
+
+                let result = pairing::forget_bond(&device_id).await;
+
+                // Clear visible connection state regardless of outcome: even
+                // if the bluer call failed, we've already disconnected.
+                self.set_state(ConnectionState::Disconnected);
+                self.update_status(|s| {
+                    s.device_id = None;
+                    s.device_name = None;
+                    s.connected_since = None;
+                    s.reconnect_attempts = 0;
+                });
+                self.reconnect_attempts = 0;
+
+                let _ = reply.send(result);
             }
         }
     }
