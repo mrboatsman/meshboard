@@ -1,16 +1,12 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { page } from '$app/state';
   import { getMesh } from '$lib/stores/context';
 
-  // A clickable node reference that navigates to the per-node detail page.
-  // Pass the node_num and any inline content (usually the name to display).
-  // Cmd/Ctrl-click, middle-click, and right-click → new-tab etc. work as
-  // expected because this is a plain anchor.
-  //
-  // On the per-node detail page (/nodes/[node_num]) a plain left-click instead
-  // opens the NODE.SUM drawer for the target node, so the user can peek at
-  // another node without losing their current page.
+  // A clickable node reference. Plain left-click opens the NODE.SUM drawer
+  // for the target node, so the user can peek at its summary, send a direct
+  // message, or jump to the full detail page via the drawer's DETAILS link
+  // without losing their current view. Cmd/Ctrl/shift/middle-click fall
+  // through to the anchor and navigate to /nodes/[node_num] as expected.
   interface Props {
     nodeNum: number;
     /** Optional custom class (e.g. to preserve existing table cell styling). */
@@ -24,7 +20,6 @@
 
   function onClick(e: MouseEvent) {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-    if (!page.route.id?.startsWith('/nodes/[node_num]')) return;
     e.preventDefault();
     mesh.selectNode(nodeNum);
   }

@@ -302,8 +302,24 @@
 
   const traceSub = $derived.by(() => {
     if (pendingActive) return `PENDING ${pendingElapsed}s`;
-    if (tracePath) return `${tracePath.path.length - 1} HOPS`;
+    if (tracePath) {
+      // route[] holds intermediate forwards; a direct radio link is 0 hops.
+      const hops = Math.max(0, tracePath.path.length - 2);
+      return `${hops} HOP${hops === 1 ? '' : 'S'}`;
+    }
     return 'NONE';
+  });
+
+  /** Short name for hop display — falls back to !hex when node unknown. */
+  function hopLabel(num: number): string {
+    const n = mesh.nodes.get(num);
+    return n?.short_name ?? n?.long_name ?? formatNodeId(num);
+  }
+
+  /** Transport of the most recent packet from this node: 'MQTT' or 'MESH'. */
+  const lastTransport = $derived.by(() => {
+    if (events.length === 0) return null;
+    return events[0].via_mqtt ? 'MQTT' : 'MESH';
   });
 </script>
 
@@ -322,6 +338,9 @@
         {nodeNum != null ? formatNodeId(nodeNum) : '—'} ·
         {node?.role ?? '—'} ·
         {lastSeenAgo(node?.last_heard ?? null)} ago
+        {#if lastTransport}
+          · <span class="via" class:via-mqtt={lastTransport === 'MQTT'}>VIA {lastTransport}</span>
+        {/if}
       </div>
     </div>
 
@@ -356,7 +375,7 @@
           {#each tracePath.path as hop, i (i)}
             <div class="hop">
               <span class="hop-idx">{String(i).padStart(2, '0')}</span>
-              <span class="hop-id">{formatNodeId(hop)}</span>
+              <span class="hop-id" title={formatNodeId(hop)}>{hopLabel(hop)}</span>
               {#if tracePath.snrs[i] != null}
                 <span class="hop-snr">SNR {tracePath.snrs[i]!.toFixed(1)} dB</span>
               {/if}
@@ -371,7 +390,7 @@
         {#each tracePath.path as hop, i (i)}
           <div class="hop">
             <span class="hop-idx">{String(i).padStart(2, '0')}</span>
-            <span class="hop-id">{formatNodeId(hop)}</span>
+            <span class="hop-id" title={formatNodeId(hop)}>{hopLabel(hop)}</span>
             {#if tracePath.snrs[i] != null}
               <span class="hop-snr">SNR {tracePath.snrs[i]!.toFixed(1)} dB</span>
             {/if}
@@ -560,6 +579,13 @@
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--text-dim);
+  }
+  .via {
+    color: var(--accent);
+    letter-spacing: 1px;
+  }
+  .via-mqtt {
+    color: var(--accent-2);
   }
 
   .kpi-grid {
