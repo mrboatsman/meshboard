@@ -30,8 +30,31 @@
   let selected = $state<Set<string>>(new Set());
   let events = $state<NodeEvent[]>([]);
   let loading = $state(true);
+  let openEvent = $state<NodeEvent | null>(null);
 
   let abort: AbortController | null = null;
+
+  function openEventModal(ev: NodeEvent) {
+    openEvent = ev;
+  }
+  function closeEventModal() {
+    openEvent = null;
+  }
+  function handleModalKey(e: KeyboardEvent) {
+    if (e.key === 'Escape' && openEvent) closeEventModal();
+  }
+  async function copyJson() {
+    if (!openEvent) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(openEvent, null, 2));
+    } catch {
+      // ignore
+    }
+  }
+  function formatHhmm(iso: string): string {
+    const d = new Date(iso);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
 
   function toggle(token: string) {
     const next = new Set(selected);
@@ -169,7 +192,15 @@
         {@const to = ev.to_node >>> 0}
         <li class="row">
           <span class="time">{formatTimestamp(ev.server_time)}</span>
-          <span class="label" class:mqtt={ev.via_mqtt}>{ev.portnum_label}</span>
+          <button
+            type="button"
+            class="label label-btn"
+            class:mqtt={ev.via_mqtt}
+            onclick={() => openEventModal(ev)}
+            title="Show packet detail"
+          >
+            {ev.portnum_label}
+          </button>
           <span class="to">
             {#if to === 0xffffffff}
               BROADCAST
@@ -183,6 +214,51 @@
     </ul>
   {/if}
 </div>
+
+<svelte:window onkeydown={handleModalKey} />
+
+{#if openEvent}
+  <div
+    class="modal-backdrop"
+    role="button"
+    tabindex="-1"
+    aria-label="Close packet detail"
+    onclick={closeEventModal}
+    onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && closeEventModal()}
+  >
+    <div
+      class="modal"
+      role="dialog"
+      tabindex="-1"
+      aria-modal="true"
+      aria-label="Packet detail"
+      onclick={(e) => e.stopPropagation()}
+      onkeydown={(e) => e.stopPropagation()}
+    >
+      <header class="modal-head">
+        <div class="modal-title">
+          <span class="modal-idx">[PKT]</span>
+          <span>{openEvent.portnum_label}</span>
+          <span class="modal-sub">· {formatHhmm(openEvent.server_time)} · ID {openEvent.packet_id}</span>
+        </div>
+        <div class="modal-actions">
+          <button class="mbtn" type="button" onclick={copyJson}>COPY</button>
+          <button class="mbtn" type="button" onclick={closeEventModal}>CLOSE ×</button>
+        </div>
+      </header>
+      <div class="modal-meta">
+        <div><span class="mk">FROM</span><span class="mv">{resolveNodeName(openEvent.from_node)}</span></div>
+        <div><span class="mk">TO</span><span class="mv">{openEvent.to_node >>> 0 === 0xffffffff ? 'BROADCAST' : resolveNodeName(openEvent.to_node)}</span></div>
+        <div><span class="mk">PORT</span><span class="mv">{openEvent.portnum ?? '—'}</span></div>
+        <div><span class="mk">SNR</span><span class="mv">{openEvent.snr != null ? `${openEvent.snr.toFixed(1)} dB` : '—'}</span></div>
+        <div><span class="mk">RSSI</span><span class="mv">{openEvent.rssi != null ? `${openEvent.rssi} dBm` : '—'}</span></div>
+        <div><span class="mk">HOP</span><span class="mv">{openEvent.hop_start != null && openEvent.hop_limit != null ? `${openEvent.hop_start - openEvent.hop_limit}/${openEvent.hop_start}` : '—'}</span></div>
+        <div><span class="mk">VIA</span><span class="mv">{openEvent.via_mqtt ? 'MQTT' : 'MESH'}</span></div>
+      </div>
+      <pre class="modal-json">{JSON.stringify(openEvent, null, 2)}</pre>
+    </div>
+  </div>
+{/if}
 
 <style>
   .feed {
@@ -265,6 +341,124 @@
     color: var(--primary-fixed-dim);
   }
   .label.mqtt { color: var(--tertiary, #ffb800); }
+
+  .label-btn {
+    background: transparent;
+    border: none;
+    padding: 0;
+    margin: 0;
+    text-align: left;
+    cursor: pointer;
+    text-transform: inherit;
+    transition: color 0.15s, text-shadow 0.15s;
+  }
+  .label-btn:hover {
+    color: var(--on-surface);
+    text-shadow: 0 0 6px currentColor;
+  }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(2px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+    padding: 20px;
+  }
+  .modal {
+    background: var(--panel, var(--surface));
+    border: 1px solid var(--accent, var(--primary));
+    width: min(720px, 100%);
+    max-height: 85vh;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border, var(--surface-container));
+    gap: 10px;
+  }
+  .modal-title {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 1.5px;
+    color: var(--accent, var(--primary));
+    font-weight: 600;
+    text-transform: uppercase;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .modal-idx {
+    font-size: 9px;
+    color: var(--text-mute, var(--on-surface-variant));
+    letter-spacing: 1.5px;
+  }
+  .modal-sub {
+    font-size: 10px;
+    color: var(--text-mute, var(--on-surface-variant));
+    letter-spacing: 1px;
+  }
+  .modal-actions { display: flex; gap: 4px; flex-shrink: 0; }
+  .mbtn {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 2px;
+    color: var(--text-dim, var(--on-surface-variant));
+    background: transparent;
+    border: 1px solid var(--border, var(--surface-container));
+    padding: 4px 8px;
+    cursor: pointer;
+  }
+  .mbtn:hover { color: var(--on-surface); }
+  .modal-meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 1px;
+    background: var(--border, var(--surface-container));
+    padding: 1px;
+  }
+  .modal-meta > div {
+    background: var(--panel, var(--surface));
+    padding: 6px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-family: var(--font-mono);
+  }
+  .mk {
+    font-size: 9px;
+    letter-spacing: 1.5px;
+    color: var(--text-mute, var(--on-surface-variant));
+  }
+  .mv {
+    font-size: 12px;
+    color: var(--on-surface);
+  }
+  .modal-json {
+    margin: 0;
+    padding: 12px;
+    overflow: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--accent-2, var(--secondary));
+    background: var(--bg, var(--surface-container-lowest));
+    white-space: pre;
+    flex: 1;
+    min-height: 0;
+  }
 
   .to {
     font-family: var(--font-mono);

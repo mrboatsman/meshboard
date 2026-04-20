@@ -131,7 +131,7 @@
     { k: 'TEL', href: '/telemetry' },
     { k: 'NET', href: '/network' },
     { k: 'MAP', href: '/map' },
-    { k: 'CHA', href: '/chat' },
+    { k: 'MSG', href: '/chat' },
     { k: 'SET', href: '/settings' },
   ];
 
