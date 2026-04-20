@@ -72,6 +72,27 @@ export class ConnectionStore {
     }
   }
 
+  /** Remove the BlueZ bond for the current device. Linux-only. */
+  async forgetBond(deviceId?: string): Promise<boolean> {
+    this.error = null;
+    try {
+      const res = await fetch(`${API_BASE}/api/ble/forget-bond`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(deviceId ? { device_id: deviceId } : {}),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        this.error = body.error ?? `Forget bond failed (${res.status})`;
+        return false;
+      }
+      return true;
+    } catch (e) {
+      this.error = `Forget bond error: ${e}`;
+      return false;
+    }
+  }
+
   async scan(): Promise<ScannedDevice[]> {
     this.error = null;
     this.scanning = true;

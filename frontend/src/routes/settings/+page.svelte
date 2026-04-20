@@ -394,6 +394,51 @@
     await connection.disconnect();
   }
 
+  let forgettingBond = $state(false);
+  let bondForgotten = $state(false);
+  let cancelling = $state(false);
+
+  async function handleForgetBond() {
+    if (
+      !confirm(
+        'Remove the Bluetooth pairing for this device? Use this after a Meshtastic factory reset — the backend will forget its cached pairing keys so the next connect re-pairs fresh. Linux only.',
+      )
+    )
+      return;
+    forgettingBond = true;
+    bondForgotten = false;
+    const ok = await connection.forgetBond();
+    forgettingBond = false;
+    if (ok) {
+      bondForgotten = true;
+      setTimeout(() => (bondForgotten = false), 4000);
+    }
+  }
+
+  /** One-shot "get me out of this loop" action. Offers to also wipe the
+   * BlueZ bond, which is the fix when the node has been factory-reset. */
+  async function handleCancelAndForget() {
+    const wipeBond = confirm(
+      'Stop reconnecting and forget this device?\n\n' +
+        'OK  — also wipe the Bluetooth pairing keys (required after a Meshtastic factory reset — Linux only).\n' +
+        'Cancel — skip bond removal, only stop reconnecting and forget the saved device.',
+    );
+    cancelling = true;
+    bondForgotten = false;
+    try {
+      if (wipeBond) {
+        const ok = await connection.forgetBond();
+        if (ok) bondForgotten = true;
+      }
+      await connection.disconnect();
+      if (wipeBond && bondForgotten) {
+        setTimeout(() => (bondForgotten = false), 4000);
+      }
+    } finally {
+      cancelling = false;
+    }
+  }
+
   function formatRssi(rssi: number | null): string {
     if (rssi === null) return '--';
     return `${rssi} dBm`;
@@ -652,16 +697,91 @@
           {/if}
           <div class="actions">
             <Button variant="secondary" onclick={handleDisconnect}>DISCONNECT</Button>
+            <Button variant="secondary" onclick={handleForgetBond} disabled={forgettingBond}>
+              {forgettingBond ? 'REMOVING...' : 'FORGET BOND'}
+            </Button>
+            {#if bondForgotten}<span class="save-ok">BOND REMOVED</span>{/if}
           </div>
           <p class="hint">Disconnecting clears the saved device. You will need to re-pair on next startup.</p>
+          <p class="hint">
+            FORGET BOND removes the Bluetooth pairing keys on the host (Linux/BlueZ). Use this after a Meshtastic
+            factory reset if you see <code class="inline-cmd">Service discovery timed out</code> in the logs.
+          </p>
+        </div>
+      </Panel>
+    {:else if connection.status.state === 'connecting' || connection.status.state === 'scanning'}
+      <Panel title="CONNECTING" idx="02">
+        {#snippet right()}<span class="accent pulse">◐ {connection.status.state.toUpperCase()}</span>{/snippet}
+        <div class="form">
+          <div class="connect-progress">
+            <div class="spinner" aria-hidden="true"></div>
+            <div class="connect-msg">
+              <span class="connect-head">Opening Bluetooth link…</span>
+              {#if connection.status.device_id}
+                <span class="v id">{connection.status.device_id}</span>
+              {/if}
+            </div>
+          </div>
+          <p class="hint">
+            Establishing GATT connection and running the Meshtastic config handshake. This normally takes a few
+            seconds.
+          </p>
+          <div class="actions">
+            <Button variant="primary" onclick={handleCancelAndForget} disabled={cancelling}>
+              {cancelling ? 'CANCELLING...' : 'CANCEL'}
+            </Button>
+            {#if bondForgotten}<span class="save-ok">BOND REMOVED</span>{/if}
+          </div>
+          <p class="hint">
+            CANCEL offers to also wipe the Bluetooth pairing keys — useful if the node has been factory-reset and
+            the handshake keeps timing out.
+          </p>
         </div>
       </Panel>
     {:else if connection.status.state === 'reconnecting'}
+      {@const attempts = connection.status.reconnect_attempts ?? 0}
+      {@const stuck = attempts >= 3}
       <Panel title="RECONNECTING" idx="02">
-        {#snippet right()}<span class="alert">ATTEMPT {connection.status.reconnect_attempts}</span>{/snippet}
-        <p class="hint">The backend is reconnecting to the previously paired device. This happens automatically.</p>
-        <div class="actions">
-          <Button variant="secondary" onclick={handleDisconnect}>CANCEL &amp; FORGET DEVICE</Button>
+        {#snippet right()}
+          <span class={stuck ? 'alert' : 'accent'}>
+            {stuck ? '⚠ ATTEMPT' : '◐ ATTEMPT'} {attempts}
+          </span>
+        {/snippet}
+        <div class="form">
+          <div class="connect-progress">
+            <div class="spinner" class:stuck aria-hidden="true"></div>
+            <div class="connect-msg">
+              <span class="connect-head">
+                {stuck ? 'Stuck reconnecting' : 'Reconnecting to previously paired device…'}
+              </span>
+              {#if connection.status.device_id}
+                <span class="v id">{connection.status.device_id}</span>
+              {/if}
+            </div>
+          </div>
+
+          {#if stuck}
+            <div class="stuck-box">
+              <p class="stuck-head">// {attempts} FAILED ATTEMPTS — BOND LIKELY STALE</p>
+              <p class="hint">
+                The backend keeps hitting <code class="inline-cmd">Service discovery timed out</code>. This usually
+                means the Meshtastic node was factory-reset but BlueZ still holds the old pairing keys. Click
+                CANCEL and accept the bond-wipe prompt, then scan &amp; reconnect.
+              </p>
+            </div>
+          {:else}
+            <p class="hint">
+              The backend is reconnecting automatically. Backoff doubles each attempt, capped at 60s. Click CANCEL
+              to stop — you'll get a prompt to also wipe the Bluetooth pairing keys.
+            </p>
+          {/if}
+
+          <div class="actions">
+            <Button variant="primary" onclick={handleCancelAndForget} disabled={cancelling}>
+              {cancelling ? 'CANCELLING...' : 'CANCEL'}
+            </Button>
+            {#if bondForgotten}<span class="save-ok">BOND REMOVED — NOW SCAN &amp; CONNECT</span>{/if}
+          </div>
         </div>
       </Panel>
     {:else if selectedDeviceId}
@@ -1545,6 +1665,62 @@
     font-size: 9px;
     letter-spacing: 1.5px;
     color: var(--text-mute);
+  }
+
+  .connect-progress {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 12px;
+    background: var(--panel-hi);
+  }
+  .connect-msg {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .connect-head {
+    font-family: var(--font-body);
+    font-size: 13px;
+    color: var(--text);
+  }
+
+  .spinner {
+    width: 20px;
+    height: 20px;
+    border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+    flex: 0 0 auto;
+  }
+  .spinner.stuck {
+    border-color: color-mix(in srgb, var(--alert) 25%, transparent);
+    border-top-color: var(--alert);
+    animation-duration: 1.6s;
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .pulse { animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  .stuck-box {
+    padding: 10px 12px;
+    background: color-mix(in srgb, var(--alert) 8%, var(--panel-hi));
+    border-left: 2px solid var(--alert);
+  }
+  .stuck-head {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--alert);
+    letter-spacing: 1.5px;
+    margin: 0 0 6px;
   }
 
   input[type='file'] {
