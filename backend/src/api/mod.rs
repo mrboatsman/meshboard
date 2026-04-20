@@ -41,6 +41,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/my-node", get(rest::get_my_node))
         .route("/api/connect", post(rest::connect_device))
         .route("/api/disconnect", post(rest::disconnect_device))
+        .route("/api/ble/forget-bond", post(rest::forget_bond))
         .route("/api/scan", get(rest::scan_devices))
         .route("/api/nodes", get(rest::get_nodes))
         .route("/api/nodes/activity", get(rest::get_node_activity))

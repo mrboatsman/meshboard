@@ -201,6 +201,49 @@ pub async fn disconnect_device(
     Ok(Json(ApiResponse { data: status }))
 }
 
+/// POST /api/ble/forget-bond — remove the BlueZ bond for the current (or
+/// supplied) device. Use after a Meshtastic factory reset: the node drops the
+/// bond on its side but BlueZ keeps stale pairing keys, causing connect() to
+/// hang with "Service discovery timed out". Linux-only.
+pub async fn forget_bond(
+    State(state): State<AppState>,
+    body: Option<Json<crate::api::types::ForgetBondRequest>>,
+) -> AppResult<Json<ApiResponse<&'static str>>> {
+    // Resolve the target: explicit body, then currently known device, then
+    // the persisted BLE target. The last fallback covers "stuck in reconnect
+    // loop" cases where the watch-channel status may already be cleared.
+    let device_id = match body
+        .and_then(|Json(b)| b.device_id)
+        .or_else(|| state.ble_status_rx.borrow().device_id.clone())
+    {
+        Some(id) => id,
+        None => crate::db::settings::get_setting(&state.db, "ble_device_address")
+            .await?
+            .ok_or_else(|| {
+                AppError::BadRequest(
+                    "no device to forget: supply device_id or connect once first".into(),
+                )
+            })?,
+    };
+
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+
+    state
+        .ble_command_tx
+        .send(BleCommand::ForgetBond {
+            device_id,
+            reply: reply_tx,
+        })
+        .await
+        .map_err(|_| AppError::Ble("BLE manager not running".into()))?;
+
+    reply_rx
+        .await
+        .map_err(|_| AppError::Ble("BLE manager did not respond".into()))??;
+
+    Ok(Json(ApiResponse { data: "bond removed" }))
+}
+
 /// GET /api/status — get current BLE connection status.
 pub async fn get_status(
     State(state): State<AppState>,

@@ -89,6 +89,13 @@ pub struct ConnectRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ForgetBondRequest {
+    /// BLE peripheral id (e.g. `hci0/dev_FD_EB_3D_46_8A_4A`). If omitted, the
+    /// currently connected / persisted device is used.
+    pub device_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ActivityQuery {
     pub from: Option<DateTime<Utc>>,
     pub to: Option<DateTime<Utc>>,
